@@ -1,0 +1,18 @@
+2026-11-18 12:04:11.001  8102  8102 I AppLifecycle: Application started
+2026-11-18 12:04:11.015  8102  8102 D Navigation: route=home source=cold_start
+2026-11-18 12:04:11.022  8102  8120 D Database: Opened local cache in 8ms
+2026-11-18 12:04:11.105  8102  8124 I Network: GET /v1/catalog -> 200 (83ms)
+2026-11-18 12:04:11.230  8102  8124 W Network: GET /v1/profile -> 503 (120ms), retry scheduled
+2026-11-18 12:04:11.480  8102  8124 I Network: GET /v1/profile -> 200 (91ms)
+2026-11-18 12:04:11.510  8102  8102 D Compose: Home screen ready
+2026-11-18 12:04:12.005  8102  8102 I UserAction: Opened item details
+2026-11-18 12:04:12.100  8102  8120 E Database: Failed to decode cached item
+2026-11-18 12:04:12.101  8102  8120 E Database: java.lang.IllegalStateException: Missing field title
+2026-11-18 12:04:12.102  8102  8120 E Database:     at example.catalog.ItemDecoder.decode(ItemDecoder.kt:42)
+2026-11-18 12:04:12.103  8102  8120 E Database:     at example.catalog.ItemRepository.read(ItemRepository.kt:81)
+2026-11-18 12:04:12.200  8102  8120 W Database: Evicted invalid item, loading from network
+2026-11-18 12:04:12.280  8102  8124 I Network: GET /v1/items/42 -> 200 (72ms)
+2026-11-18 12:04:12.300  8102  8102 I Navigation: route=item/42 ready
+2026-11-18 12:04:13.001  8102  8124 E Network: GET /v1/search -> timeout after 5000ms
+2026-11-18 12:04:13.101  8102  8124 E Network: GET /v1/search -> timeout after 5000ms
+2026-11-18 12:04:13.200  8102  8102 I AppLifecycle: App remains responsive; showing retry action

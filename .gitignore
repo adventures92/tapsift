@@ -1,0 +1,7 @@
+/bin/
+/dist/
+/captures/
+/docs/superpowers/
+*.test
+coverage.out
+.DS_Store
