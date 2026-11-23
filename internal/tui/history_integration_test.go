@@ -266,11 +266,7 @@ func TestReplayExportUsesOriginalSessionIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	replayNewestHistory(t, m)
-	export := m.perform(actionExport)
-	if export == nil {
-		t.Fatal("replay provided no export")
-	}
-	result := export().(exported)
+	result := confirmLogSave(t, m)
 	if result.err != nil || result.count != 1 {
 		t.Fatalf("unexpected export result: %+v", result)
 	}

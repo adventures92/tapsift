@@ -104,7 +104,7 @@ func TestViewFitsTerminal(t *testing.T) {
 	m.detail = m.visible[0]
 	for _, size := range []tea.WindowSizeMsg{{Width: 1, Height: 1}, {Width: 36, Height: 7}, {Width: 80, Height: 22}, {Width: 126, Height: 34}} {
 		m.Update(size)
-		for _, mode := range []overlay{overlayNone, overlaySearch, overlayTag, overlayRegex, overlayPalette, overlayDetail, overlayHelp, overlayDevices, overlayApps, overlayHistory} {
+		for _, mode := range []overlay{overlayNone, overlaySearch, overlayTag, overlayRegex, overlayPalette, overlayDetail, overlayHelp, overlayDevices, overlayApps, overlayHistory, overlaySave, overlaySettings, overlayFilters, overlayAppActions, overlayAppPermissions, overlayAppReset} {
 			m.open(mode)
 			view := m.View().Content
 			lines := strings.Split(view, "\n")
@@ -126,7 +126,7 @@ func TestExportUsesFilteredSnapshotAndPrivateMode(t *testing.T) {
 	m.Update(captured{events: []logcat.Event{{Tag: "Auth", Raw: "auth record\x1b[31m"}, {Tag: "Cache", Raw: "cache record"}}})
 	m.query = "auth"
 	m.recompute()
-	result := m.perform(actionExport)().(exported)
+	result := confirmLogSave(t, m)
 	if result.err != nil || result.count != 1 {
 		t.Fatalf("export result %+v", result)
 	}
@@ -160,7 +160,7 @@ func TestPausedExportIdentityAndBufferRoundTrip(t *testing.T) {
 	}})
 	m.perform(actionPause)
 	m.Update(captured{events: []logcat.Event{{Tag: "New", Raw: "new"}}})
-	result := m.perform(actionExport)().(exported)
+	result := confirmLogSave(t, m)
 	if result.err != nil || result.count != 2 {
 		t.Fatalf("export result %+v", result)
 	}

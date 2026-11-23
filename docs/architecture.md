@@ -6,6 +6,12 @@ TapSift uses one Go command, `tapsift`, with a Bubble Tea terminal UI. It uses t
 
 Go 1.26+, Bubble Tea v2 and Lip Gloss v2 provide the host executable and terminal UI. Dependencies are pinned in `go.mod` and `go.sum`. Capture, parsing and storage remain independent of the terminal event loop so the CLI and TUI share scope and bounded evidence behavior.
 
+## Terminal workspace
+
+The workspace owns one terminal program and up to four session tabs. Each tab owns a bounded store, source generation, filters, selection and optional history writer. Asynchronous results carry the originating tab ID. The selected tab receives keyboard and mouse input. Log capture and active recording continue in background tabs. Mirror workers run only for the visible tab, and suspension clears its images. Returning to an eligible tab can restart motion for the same source. A tab change waits for an app mutation or active save operation. Closing a tab cancels its workers and clears its owned terminal images.
+
+The centered startup screen runs alongside source initialization. The first shortcut dismisses it, and `--no-animation` disables it. Appearance applies to the whole workspace for the current run. Palette loading reads a bounded XML `.itermcolors` export and converts validated components to fixed RGB values. Layout persistence and explicit app/device favorites are separate from palette selection. [Themes](themes.md) · [Mirror lifecycle](screen-preview.md#layout-and-controls)
+
 ## Capture and query flow
 
 ```mermaid
@@ -16,16 +22,16 @@ flowchart LR
     Y --> C
     C --> D[Bounded capture in memory]
     D --> E[Filter by level, tag or text]
-    E --> F[Terminal view]
+    E --> F[Terminal session tab]
     E --> G[Export]
     E --> O[One-shot CLI query]
     D --> H[Opt-in saved session]
     H --> Q[Bounded session queries]
 ```
 
-The two current consumers share parsing and filter semantics but retain different windows: the TUI keeps all captured severities so filters remain editable, while snapshot CLI commands filter before retaining their latest 2,000 matches. Both stores cap logical retained text at 16 MiB. JSON queries omit duplicate raw lines and enforce a byte budget. Raw exports preserve threadtime fields and buffer markers, with a separate metadata file; reopening a raw file does not import the original device scope from that sidecar.
+Each TUI tab retains every captured severity within its window so filters remain editable. Snapshot CLI commands filter before retaining their latest 2,000 matches. Both stores cap logical retained text at 16 MiB. The TUI replays regular log files. Snapshot commands can also read stdin. JSON queries omit duplicate raw lines and enforce a byte budget. Raw exports preserve threadtime fields and buffer markers, with a separate metadata file. Reopening the raw file reads the log content alone.
 
-The app picker lists packages for the current Android user on the selected device. Capture uses the selected package's numeric UID. This follows ordinary process restarts and includes same-UID subprocesses. Legacy packages sharing a UID can contribute other apps' lines. Isolated processes and system services reporting a crash can have a different UID. An unavailable UID or unsupported device filter should surface as a scope error. Carry the device, package and scope into saved sessions. [ADB package manager](https://developer.android.com/tools/adb#pm) · [AOSP logcat options](https://android.googlesource.com/platform/system/logging/+/457e4f1c817d96c9395dcb74c3c6e25850fcb83b/logcat/logcat.cpp)
+The app picker lists packages for the current Android user on the selected device. Capture uses the selected package's numeric UID. This follows ordinary process restarts and includes same-UID subprocesses. Legacy packages sharing a UID can contribute other apps' lines. Isolated processes and system services reporting a crash can have a different UID. An unavailable UID or unsupported device filter surfaces as a scope error. Sessions preserve the device, package and scope. App selection updates the remembered package for that target. Favorites change through explicit star controls. [ADB package manager](https://developer.android.com/tools/adb#pm) · [AOSP logcat options](https://android.googlesource.com/platform/system/logging/+/457e4f1c817d96c9395dcb74c3c6e25850fcb83b/logcat/logcat.cpp)
 
 The severity selector changes the **minimum displayed level**. Reading the selected scope at verbose priority allows later filter changes to reveal retained events. Build-time removal, system properties and app logging configuration determine which events Android emits. Changing a logger inside an instrumented app would be a separate capability. [Android logcat filtering](https://developer.android.com/tools/logcat)
 
@@ -40,3 +46,5 @@ Keep device timestamps for display and sequence numbers for replay: timestamps c
 ## Device lifecycle
 
 The target picker joins connected ADB devices with configured AVDs and available iOS simulators. Stable target IDs differ from ADB transport IDs: the former identify a saved target; the latter bind current package/capture/wake commands to one connection. Source changes invalidate pending operations. Cancelling a boot wait leaves the virtual device under user control. See [device lifecycle](device-lifecycle.md). The Simulator backend resolves the selected bundle to an exact executable path, consumes bounded NDJSON unified logs and normalizes events for the shared store. It never widens unresolved app scope. Live capture, portable raw exports and saved history use the same selected UDID; finite snapshots cover the last five minutes of persisted logs. See [iOS capture and normalization limits](ios-simulator.md). Actual Simulator execution is not verified.
+
+Explicit app actions bind to the selected target and app. Android verifies the pinned transport and numeric user/package UID before start, restart, stop, reset or a permission change. The permission panel reads an explicit runtime grant from the selected user's package report. AppOps and effective access are separate. Simulator launch, terminate and privacy commands use the resolved UDID and bundle. Simulator permission state remains unknown. Physical Android and live Simulator actions remain unverified. [App Actions](app-actions.md)

@@ -11,12 +11,8 @@ import (
 )
 
 const (
-	logHeadingRows  = 2
-	logSidebarWidth = 27
-	logSidebarGap   = 3
-	logStartY       = 2 + logHeadingRows
-	scopeY          = 1
-	scopeGap        = 3
+	scopeY   = 1
+	scopeGap = 3
 )
 
 type terminalRect struct {
@@ -52,6 +48,9 @@ func (v viewport) indexAt(x, y, count int) (int, bool) {
 func (m *model) hasLayout() bool { return m.width >= 32 && m.height >= 7 }
 
 func (m *model) footerRows() int {
+	if m.height >= 12 {
+		return 4
+	}
 	if m.height >= 8 {
 		return 3
 	}
@@ -61,11 +60,10 @@ func (m *model) footerRows() int {
 func (m *model) logRows() int { return m.logViewport().rows }
 
 func (m *model) logViewport() viewport {
-	x := 0
-	if m.width >= 105 {
-		x = logSidebarWidth + logSidebarGap
-	}
-	bounds := terminalRect{x, logStartY, m.width - x, max(0, m.height-logStartY-m.footerRows())}
+	bounds := m.logBody()
+	header := m.logHeaderRows()
+	bounds.y += header
+	bounds.height = max(0, bounds.height-header)
 	return newViewport(bounds, m.cursor, len(m.visible))
 }
 
@@ -77,6 +75,30 @@ func (m *model) logIndexAt(x, y int) (int, bool) {
 }
 
 func (m *model) scopeRegions() (terminalRect, terminalRect) {
+	if m.contextVisible() {
+		inner := m.workspaceLayout().context.inset()
+		var device, app terminalRect
+		y := inner.y
+		for index, section := range m.contextSections() {
+			if index > 0 {
+				y++
+			}
+			height := 1
+			for _, value := range section.values {
+				if value != "" {
+					height++
+				}
+			}
+			region := terminalRect{inner.x, y, inner.width, max(0, min(height, inner.y+inner.height-y))}
+			if section.name == "Device" {
+				device = region
+			} else if section.name == "App" {
+				app = region
+			}
+			y += height
+		}
+		return device, app
+	}
 	width := m.width - scopeGap
 	deviceWidth := width / 2
 	return terminalRect{0, scopeY, deviceWidth, 1}, terminalRect{deviceWidth + scopeGap, scopeY, width - deviceWidth, 1}
@@ -126,8 +148,20 @@ func (m *model) modalLayout() modalLayout {
 		width, height = 60, min(22, len(m.helpLines())+4)
 	case overlayDetail:
 		width, height = 86, 18
-	case overlaySearch, overlayTag, overlayRegex:
+	case overlaySearch, overlayTag, overlayRegex, overlayThemePath:
 		width, height = 62, 7
+	case overlaySave:
+		width, height = 92, 18
+	case overlaySettings:
+		width, height = 86, 18
+	case overlayFilters:
+		width, height = 86, 18
+	case overlayAppActions, overlayAppPermissions, overlayPermissionControl:
+		width, height = 86, 16
+	case overlayAppReset:
+		width, height = 86, 18
+	case overlayMirrorStatus:
+		width, height = 86, 18
 	}
 	width = min(m.width-2, width)
 	minimum := 7
@@ -146,7 +180,18 @@ func (m *model) modalLayout() modalLayout {
 		inputY:   -1,
 	}
 	y := layout.titleY() + 1
-	if m.viewOverlay == overlayApps {
+	if m.viewOverlay == overlayAppActions || m.viewOverlay == overlayAppPermissions || m.viewOverlay == overlayPermissionControl {
+		if height >= 8 {
+			layout.contextY = y
+			y++
+		}
+	} else if m.viewOverlay == overlaySettings {
+		if height >= 8 {
+			layout.contextY = y
+			y++
+		}
+		layout.tabCount = int(settingsCategoryCount)
+	} else if m.viewOverlay == overlayApps {
 		if height >= 8 {
 			layout.contextY = y
 			y++
@@ -163,7 +208,7 @@ func (m *model) modalLayout() modalLayout {
 		layout.tabsY = y
 		y++
 	}
-	if m.isSelector() || m.editingFilter() {
+	if m.isSelector() || m.editingFilter() || m.viewOverlay == overlaySave || m.viewOverlay == overlayAppReset || m.viewOverlay == overlayThemePath {
 		layout.inputY = y
 		y++
 	}
@@ -177,7 +222,7 @@ func selectorHeight(count, chromeRows int) int {
 
 func (m *model) isSelector() bool {
 	switch m.viewOverlay {
-	case overlayDevices, overlayApps, overlayHistory, overlayPalette:
+	case overlayDevices, overlayApps, overlayHistory, overlayPalette, overlaySettings, overlayAppActions, overlayAppPermissions, overlayPermissionControl:
 		return true
 	default:
 		return false
@@ -210,6 +255,20 @@ func (m *model) modalClick(x, y int) (bool, tea.Cmd) {
 	if !layout.bounds.contains(x, y) {
 		return true, nil
 	}
+	if m.viewOverlay == overlaySave && y == layout.footerY() {
+		first, second := m.saveButtonRegions(layout)
+		if first.contains(x, y) && !m.save.writing {
+			if m.saveCapturing || m.savePicking {
+				m.open(overlayNone)
+				return true, nil
+			}
+			return true, m.acceptSave()
+		}
+		if second.contains(x, y) && !m.save.writing && m.save.result == "" {
+			m.open(overlayNone)
+		}
+		return true, nil
+	}
 	if m.viewOverlay == overlayApps {
 		back := terminalRect{layout.bounds.x + 1, layout.titleY(), lipgloss.Width(" Device"), 1}
 		if back.contains(x, y) {
@@ -218,7 +277,9 @@ func (m *model) modalClick(x, y int) (bool, tea.Cmd) {
 	}
 	for index := range layout.tabCount {
 		if layout.tabRegion(index).contains(x, y) {
-			if m.viewOverlay == overlayApps {
+			if m.viewOverlay == overlaySettings {
+				m.setSettingsCategory(settingsCategory(index))
+			} else if m.viewOverlay == overlayApps {
 				m.setAppView(appViewMode(index))
 			} else {
 				m.setDeviceView(deviceViewMode(index))
@@ -276,7 +337,13 @@ func (m *model) modal(layout modalLayout) string {
 	row(layout.footerY(), modalLine(muted, m.modalFooter(keys, layout), width))
 	if layout.contextY >= 0 {
 		context := m.focusedDeviceIdentity()
-		if m.viewOverlay == overlayApps {
+		if m.viewOverlay == overlayPermissionControl {
+			context = m.permissionContext()
+		} else if m.viewOverlay == overlayAppActions || m.viewOverlay == overlayAppPermissions {
+			context = m.currentAppLabel() + " · " + m.currentDeviceLabel()
+		} else if m.viewOverlay == overlaySettings {
+			context = m.settingsContext()
+		} else if m.viewOverlay == overlayApps {
 			context = m.currentDeviceLabel()
 			if m.options.Demo {
 				context += " · simulated"
@@ -303,24 +370,54 @@ func (m *model) modal(layout modalLayout) string {
 	}
 	if layout.inputY >= 0 {
 		style, text := muted, " /  "+placeholder
-		if m.input != "" || m.editingFilter() {
+		if m.viewOverlay == overlaySave {
+			style, text = ink, " Path › "+pathTail(m.input, max(1, width-10))+"▏"
+			if !m.canType() {
+				switch {
+				case m.save.writing:
+					text = " Writing files…"
+				case m.saveCapturing:
+					text = " Preparing screenshot…"
+				case m.savePicking:
+					text = " Choose a destination in the macOS Save dialog…"
+				case m.save.result != "":
+					text = " File saved."
+				default:
+					text = " Screenshot unavailable."
+				}
+			}
+		} else if m.viewOverlay == overlayThemePath {
+			style, text = ink, " Path › "+pathTail(m.input, max(1, width-10))+"▏"
+		} else if m.viewOverlay == overlayAppReset {
+			style, text = warning, " Confirm › "+m.input+"▏"
+		} else if m.input != "" || m.editingFilter() {
 			style, text = ink, " /  "+m.input+"▏"
 		}
 		row(layout.inputY, style.Background(modalBackground).Render(col(text, width)))
 	}
 	switch {
+	case m.viewOverlay == overlayThemePath:
+		row(layout.body.y, modalLine(muted, "Exported XML .itermcolors · terminal profiles stay unchanged", width))
+	case m.viewOverlay == overlaySave:
+		m.renderModalPage(layout, row, m.saveLines(width))
 	case m.isSelector():
 		m.renderChoices(layout, row, empty)
 	case m.editingFilter():
 		if m.filterProblem != "" {
-			row(layout.body.y, modalLine(failure, m.filterProblem, width))
+			row(layout.body.y, modalLine(failure, "Invalid draft; applied filters retained: "+m.filterProblem, width))
 		} else {
-			row(layout.body.y, modalLine(muted, fmt.Sprintf("%d matching rows", len(m.visible)), width))
+			row(layout.body.y, modalLine(muted, fmt.Sprintf("%d draft matches", len(m.visible)), width))
 		}
 	case m.viewOverlay == overlayHelp:
 		m.renderModalPage(layout, row, m.helpLines())
 	case m.viewOverlay == overlayDetail:
 		m.renderModalPage(layout, row, m.detailLinesAt(width-2))
+	case m.viewOverlay == overlayFilters:
+		m.renderModalPage(layout, row, m.appliedFilterDetailLines(width-2))
+	case m.viewOverlay == overlayAppReset:
+		m.renderModalPage(layout, row, m.resetAppLines(width-2))
+	case m.viewOverlay == overlayMirrorStatus:
+		m.renderModalPage(layout, row, m.mirrorStatusLines(width-2))
 	}
 	lines[0] = divider.Render("╭" + strings.Repeat("─", width) + "╮")
 	lines[len(lines)-1] = divider.Render("╰" + strings.Repeat("─", width) + "╯")
@@ -331,6 +428,9 @@ func (m *model) modal(layout modalLayout) string {
 }
 
 func (m *model) tabLabel(index, width int) (string, bool) {
+	if m.viewOverlay == overlaySettings {
+		return cell(settingsNames[index], width), index == int(m.settingsCategory)
+	}
 	if m.viewOverlay == overlayApps {
 		mode := appViewMode(index)
 		return mode.String(), m.appView == mode
@@ -346,7 +446,9 @@ func modalLine(style lipgloss.Style, value string, width int) string {
 	return style.Background(modalBackground).Render(" " + col(value, max(0, width-2)) + " ")
 }
 
-func (m *model) selectorLoading() bool { return m.loading != "" && m.viewOverlay != overlayPalette }
+func (m *model) selectorLoading() bool {
+	return m.loading != "" && m.viewOverlay != overlayPalette && m.viewOverlay != overlaySettings
+}
 
 type selectorRow struct {
 	choice int
@@ -418,7 +520,13 @@ func choiceLabel(choice listChoice, width int) string {
 
 func (m *model) modalFooter(keys string, layout modalLayout) string {
 	width := layout.innerWidth() - 2
+	if m.viewOverlay == overlaySave {
+		return m.saveKeys()
+	}
 	if width < 45 {
+		if m.viewOverlay == overlaySettings {
+			return "Tab category · Enter apply · Esc"
+		}
 		if m.viewOverlay == overlayApps {
 			return "Tab  F star  Enter  Esc"
 		}
@@ -438,6 +546,24 @@ func (m *model) modalFooter(keys string, layout modalLayout) string {
 
 func (m *model) modalCopy() (title, placeholder, empty, keys string) {
 	switch m.viewOverlay {
+	case overlayThemePath:
+		title, keys = "Import iTerm color preset", "Enter import   Ctrl+U clear   Esc cancel"
+	case overlaySettings:
+		title, placeholder, empty, keys = "Settings · "+settingsNames[m.settingsCategory], "Find a setting in this category", "No matching settings.", "Tab category   ↑↓ option   Enter apply   Esc close"
+	case overlayAppActions:
+		title, placeholder, empty, keys = "App Actions", "Find an app action", "No matching actions", "↑↓ choose   Enter run   Esc close"
+	case overlayAppPermissions:
+		title, placeholder, empty, keys = "Manage permissions · selected app", "Find a permission", "No matching permissions", "Enter manage   Esc cancel"
+	case overlayPermissionControl:
+		title, placeholder, empty, keys = m.permissionSelected.label+" · "+m.currentAppLabel(), "Find Allow or Revoke", "No matching actions", "Enter apply   Ctrl+R read state   Esc back"
+	case overlayMirrorStatus:
+		title, keys = "Mirror status", "↑↓ or Ctrl+U/D scroll   Enter or Esc close"
+	case overlayAppReset:
+		title, keys = "Clear app data and restart", "Type RESET then Enter   Esc cancel"
+	case overlayFilters:
+		title, keys = "Applied filters", "↑↓ scroll   Enter or Esc close"
+	case overlaySave:
+		title, keys = m.saveTitle(), m.saveKeys()
 	case overlayDevices:
 		title, placeholder, empty, keys = "Devices · ● current", "Filter name, type or ID", "No targets in this view. Ctrl+R refreshes.", "Tab view   F (Shift+F) star   Enter select/boot   Esc close"
 		if m.options.Demo {
@@ -488,11 +614,11 @@ func (m *model) renderModalPage(layout modalLayout, row func(int, string), lines
 
 func (m *model) helpLines() []string {
 	var lines []string
-	for _, binding := range [][2]string{{"Ctrl+K", "Open commands"}, {"↑ ↓  j k", "Move through logs"}, {"Enter", "Inspect selected row"}} {
+	for _, binding := range [][2]string{{"Ctrl+K", "Open commands"}, {"↑/↓ j/k", "Move logs (also Ctrl+P/N)"}, {"Ctrl+U/D", "Page logs/help; Ctrl+U clears text editors"}, {"g / G", "First log / newest and follow"}, {"Enter", "Inspect selected row"}, {"[ / ]", "Previous / next session tab"}} {
 		lines = append(lines, col(binding[0], 9)+binding[1])
 	}
 	for _, command := range actions {
-		if command.id != actionHelp && !m.actionUnavailable(command.id) {
+		if command.id != actionHelp && command.key != "" && !m.actionUnavailable(command.id) {
 			lines = append(lines, col(command.key, 9)+command.name)
 		}
 	}

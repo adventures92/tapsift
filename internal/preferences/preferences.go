@@ -43,9 +43,6 @@ func (c *Config) SelectOnTarget(target, app string) {
 
 func (c *Config) Select(app string) {
 	c.SelectedApp = app
-	if app != "" && !slices.Contains(c.UnfavoritedApps, app) && !slices.Contains(c.Favorites, app) {
-		c.Favorites = append(c.Favorites, app)
-	}
 }
 
 func (c Config) IsFavorite(app string) bool {
@@ -109,6 +106,10 @@ func Load(path string) (Config, error) {
 }
 
 func Save(path string, config Config) error {
+	return save(path, config.normalized())
+}
+
+func save(path string, value any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create preferences directory: %w", err)
@@ -131,7 +132,7 @@ func Save(path string, config Config) error {
 	}
 	encoder := json.NewEncoder(file)
 	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(config.normalized()); err != nil {
+	if err := encoder.Encode(value); err != nil {
 		return fmt.Errorf("encode preferences: %w", err)
 	}
 	if err := file.Sync(); err != nil {
@@ -147,7 +148,7 @@ func Save(path string, config Config) error {
 }
 
 func (c Config) normalized() Config {
-	normalized := Config{SelectedTarget: c.SelectedTarget}
+	normalized := Config{SelectedApp: c.SelectedApp, SelectedTarget: c.SelectedTarget}
 	for _, id := range c.FavoriteTargets {
 		normalized.SetTargetFavorite(id, true)
 	}
@@ -159,7 +160,6 @@ func (c Config) normalized() Config {
 			normalized.SetFavorite(app, true)
 		}
 	}
-	normalized.Select(c.SelectedApp)
 	for target, app := range c.AppByTarget {
 		if target == "" || app == "" {
 			continue

@@ -13,6 +13,7 @@ func TestTargetFavoritesPersistOnlyExplicitStableSelections(t *testing.T) {
 	const selected, emulator, simulator = "android:phone", "avd:Pixel_7", "ios:SIMULATOR-ID"
 	var config Config
 	config.SelectOnTarget(selected, "com.example.app")
+	config.SetFavorite("com.example.app", true)
 	config.SetTargetFavorite(emulator, true)
 	config.SetTargetFavorite(emulator, true)
 	config.SetTargetFavorite(simulator, true)
@@ -37,7 +38,7 @@ func TestTargetFavoritesPersistOnlyExplicitStableSelections(t *testing.T) {
 	}
 }
 
-func TestSaveLoadAndRememberFavorites(t *testing.T) {
+func TestSaveLoadRemembersSelectionAndExplicitFavorites(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "config")
 	path := filepath.Join(dir, "preferences.json")
 	config, err := Load(path)
@@ -47,6 +48,10 @@ func TestSaveLoadAndRememberFavorites(t *testing.T) {
 	config.Select("com.example.first")
 	config.Select("com.example.next")
 	config.Select("com.example.first")
+	if len(config.Favorites) != 0 {
+		t.Fatalf("selection unexpectedly starred apps: %v", config.Favorites)
+	}
+	config.SetFavorite("com.example.next", true)
 	if err := Save(path, config); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +60,7 @@ func TestSaveLoadAndRememberFavorites(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved, err := Load(path)
-	if err != nil || !reflect.DeepEqual(saved, config) || len(saved.Favorites) != 3 {
+	if err != nil || !reflect.DeepEqual(saved, config) || !reflect.DeepEqual(saved.Favorites, []string{"com.example.next"}) {
 		t.Fatalf("saved config lost data: %#v, %v", saved, err)
 	}
 	entries, err := os.ReadDir(dir)
@@ -68,7 +73,7 @@ func TestSaveLoadAndRememberFavorites(t *testing.T) {
 	}
 }
 
-func TestLoadRecoversSelectedAppAsFavorite(t *testing.T) {
+func TestLoadPreservesLegacyFavoritesWithoutStarringSelectedApp(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "preferences.json")
 	if err := os.WriteFile(path, []byte(`{"selected_app":"com.example.last","favorites":["com.example.first","com.example.first",""]}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -77,7 +82,7 @@ func TestLoadRecoversSelectedAppAsFavorite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Config{SelectedApp: "com.example.last", Favorites: []string{"com.example.first", "com.example.last"}}
+	want := Config{SelectedApp: "com.example.last", Favorites: []string{"com.example.first"}}
 	if !reflect.DeepEqual(config, want) {
 		t.Fatalf("got %#v, want %#v", config, want)
 	}
@@ -104,6 +109,9 @@ func TestTargetSelectionsDoNotLeakAcrossDevices(t *testing.T) {
 	if c.AppForTarget("avd:Pixel") != "com.example.first" || c.AppForTarget("android:physical") != "com.example.second" || c.AppForTarget("android:unknown") != "" {
 		t.Fatalf("incorrect target scoping: %+v", c)
 	}
+	if len(c.Favorites) != 0 {
+		t.Fatalf("target selection unexpectedly starred apps: %v", c.Favorites)
+	}
 	path := filepath.Join(t.TempDir(), "private", "preferences.json")
 	if err := Save(path, c); err != nil {
 		t.Fatal(err)
@@ -122,9 +130,7 @@ func TestExplicitUnfavoriteSurvivesReloadAndSelection(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "private", "preferences.json")
 	c := Config{}
 	c.SelectOnTarget("android:first", app)
-	if !c.IsFavorite(app) {
-		t.Fatal("first selection was not added to favorites")
-	}
+	c.SetFavorite(app, true)
 	c.SetFavorite(app, false)
 	if err := Save(path, c); err != nil {
 		t.Fatal(err)

@@ -70,6 +70,14 @@ func TestDemoSwitchesScopeAndNeverCallsHostToolsOrPreferences(t *testing.T) {
 	if m.app.Name != "dev.tapsift.weather" || weather.PID != 9302 || weather.Tag != "Weather.Network" || !strings.Contains(weather.Raw, "Weather.Network:") {
 		t.Fatalf("incorrect app-scoped synthetic log: %+v", weather)
 	}
+	if m.config.IsFavorite(m.app.Name) || m.config.AppForTarget(m.activeTargetID) != m.app.Name {
+		t.Fatalf("selection must remember %s without starring it: %+v", m.app.Name, m.config)
+	}
+	sendText(m, "a")
+	m.setAppView(appsFavorites)
+	if len(m.choices()) != 0 {
+		t.Fatalf("app selection added an entry to Favorites: %+v", m.choices())
+	}
 	if m.lifecycle != nil {
 		t.Fatal("demo initialized real lifecycle services")
 	}
@@ -84,7 +92,7 @@ func TestFavoriteToggleKeepsFocusAndCyclesPickerViews(t *testing.T) {
 	m := newModel(context.Background(), Options{Demo: true})
 	m.activeTargetID = "demo:pixel9"
 	m.device = demoADBDevice(demoDevices[0].target)
-	m.config.Select(demoPrimaryApp)
+	m.config.SetFavorite(demoPrimaryApp, true)
 	m.openAppPicker()
 	const weather = "dev.tapsift.weather"
 	m.focusAppChoice(weather, 0)

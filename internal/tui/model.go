@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -24,21 +25,40 @@ const historyCapacity = 10_000
 
 // Options sets the initial capture source and optional live target.
 type Options struct {
-	ADBPath      string
-	File         string
-	Demo         bool
-	DemoLog      []byte
-	App          string
-	Device       string
-	EmulatorPath string
-	XcrunPath    string
-	HistoryDir   string
-	Session      string
-	Save         bool
+	ADBPath        string
+	File           string
+	Demo           bool
+	DemoLog        []byte
+	App            string
+	Device         string
+	EmulatorPath   string
+	XcrunPath      string
+	HistoryDir     string
+	Session        string
+	Save           bool
+	MirrorRenderer string
+	MirrorQuality  string
+	SaveDialog     string
+	FFmpegPath     string
+	NoAnimation    bool
+	Theme          string
+	ThemeFile      string
 }
 
 // Run opens an interactive Logcat session.
 func Run(ctx context.Context, options Options) error {
+	if err := applyTheme(options.Theme, options.ThemeFile); err != nil {
+		return err
+	}
+	if options.MirrorRenderer != "" && options.MirrorRenderer != "auto" && options.MirrorRenderer != "text" && options.MirrorRenderer != "kitty" {
+		return errors.New("mirror renderer must be auto, text, or kitty")
+	}
+	if options.MirrorQuality != "" && options.MirrorQuality != "sharp" && options.MirrorQuality != "economy" {
+		return errors.New("mirror quality must be sharp or economy")
+	}
+	if options.SaveDialog != "" && options.SaveDialog != "auto" && options.SaveDialog != "native" && options.SaveDialog != "terminal" {
+		return errors.New("save dialog must be auto, native, or terminal")
+	}
 	sources := 0
 	if options.Demo {
 		sources++
@@ -57,10 +77,12 @@ func Run(ctx context.Context, options Options) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	m := newModel(ctx, options)
-	_, err := tea.NewProgram(m, tea.WithContext(ctx)).Run()
+	workspace := newTabWorkspace(ctx, options)
+	_, err := tea.NewProgram(workspace, tea.WithContext(ctx)).Run()
 	cancel()
-	return errors.Join(err, m.finishRecordings())
+	cleanupErr := workspace.Close()
+	_, _ = os.Stdout.WriteString(workspace.TerminalCleanup())
+	return errors.Join(err, cleanupErr)
 }
 
 type overlay int
@@ -76,27 +98,69 @@ const (
 	overlayHelp
 	overlayDetail
 	overlayHistory
+	overlaySave
+	overlaySettings
+	overlayFilters
+	overlayAppActions
+	overlayAppPermissions
+	overlayAppReset
+	overlayPermissionControl
+	overlayMirrorStatus
+	overlayThemePath
 )
 
 type model struct {
-	ctx              context.Context
-	options          Options
-	client           adb.Client
-	config           preferences.Config
-	configPath       string
-	lifecycle        *devices.Service
-	targets          []devices.Target
-	activeTargetID   string
-	lifecycleCancel  context.CancelFunc
-	lifecycleRequest uint64
-	lifecycleStatus  string
-	recording        *recording
-	recordings       []*recording
-	historyEntries   []history.Metadata
-	historyRequest   uint64
-	replaying        bool
-	replayMetadata   *history.Metadata
-	captureStatus    history.Status
+	originY            int
+	hidden             bool
+	imageIDAllocator   func() uint32
+	tabSummary         []string
+	permissionSelected permissionChoice
+	permissionState    string
+	permissionReading  bool
+	permissionError    string
+	permissionRequest  uint64
+	permissionCancel   context.CancelFunc
+	captureWorkers     sync.WaitGroup
+	captureGate        *sync.Mutex
+	startup            startupState
+	logColorMode       string
+	save               pendingSave
+	saveRequest        uint64
+	saveCancel         context.CancelFunc
+	saveCapturing      bool
+	savePicking        bool
+	pickerExecutable   string
+	settingsCategory   settingsCategory
+	saveWorkers        sync.WaitGroup
+	appOpRequest       uint64
+	appOpCancel        context.CancelFunc
+	appOpBusy          bool
+	appOpStatus        string
+	appWorkers         sync.WaitGroup
+	appMutationGate    chan struct{}
+	resetBinding       appBinding
+	permissionBinding  appBinding
+	pixels             pixelState
+	quitting           bool
+	preview            previewState
+	ctx                context.Context
+	options            Options
+	client             adb.Client
+	config             preferences.Config
+	configPath         string
+	lifecycle          *devices.Service
+	targets            []devices.Target
+	activeTargetID     string
+	lifecycleCancel    context.CancelFunc
+	lifecycleRequest   uint64
+	lifecycleStatus    string
+	recording          *recording
+	recordings         []*recording
+	historyEntries     []history.Metadata
+	historyRequest     uint64
+	replaying          bool
+	replayMetadata     *history.Metadata
+	captureStatus      history.Status
 
 	width, height    int
 	devices          []adb.Device
@@ -143,7 +207,8 @@ type model struct {
 }
 
 func newModel(ctx context.Context, options Options) *model {
-	m := &model{ctx: ctx, options: options, store: logcat.NewStore(historyCapacity), follow: true, width: 100, height: 28}
+	m := &model{ctx: ctx, options: options, store: logcat.NewStore(historyCapacity), follow: true, width: 100, height: 28, logColorMode: "errors"}
+	m.preview.side = preferences.PreviewRight
 	switch {
 	case options.Session != "":
 		m.replaying = true
@@ -166,12 +231,25 @@ func newModel(ctx context.Context, options Options) *model {
 			m.configPath = ""
 		}
 	}
+	if !options.Demo {
+		path, err := preferences.LayoutPath()
+		if err == nil {
+			err = m.loadPreviewSide(path)
+		}
+		if err != nil && m.problem == "" {
+			m.problem = "Read screen layout: " + err.Error()
+		}
+	}
 	return m
 }
 
 func (m *model) offline() bool { return m.replaying || m.options.Demo || m.options.File != "" }
 
 func (m *model) Init() tea.Cmd {
+	return tea.Batch(m.initSource(), m.beginStartup())
+}
+
+func (m *model) initSource() tea.Cmd {
 	if m.options.Session != "" {
 		return m.loadHistory(m.options.Session)
 	}
@@ -180,13 +258,8 @@ func (m *model) Init() tea.Cmd {
 	}
 	if m.options.File != "" {
 		path := m.options.File
-		return m.startCapture(func(_ context.Context, emit func(logcat.Event) error) error {
-			file, err := os.Open(path)
-			if err != nil {
-				return err
-			}
-			defer file.Close()
-			return logcat.Read(file, emit)
+		return m.startCapture(func(ctx context.Context, emit func(logcat.Event) error) error {
+			return readOfflineFile(ctx, path, emit)
 		})
 	}
 	return m.discoverDevices(true)
@@ -486,7 +559,9 @@ func (m *model) startCapture(read func(context.Context, func(logcat.Event) error
 	stream := &capture{ctx, cancel, make(chan logcat.Event, 256), make(chan error, 1)}
 	m.stream = stream
 	m.generation++
+	m.captureWorkers.Add(1)
 	go func() {
+		defer m.captureWorkers.Done()
 		stream.done <- read(ctx, func(event logcat.Event) error {
 			select {
 			case <-ctx.Done():
@@ -538,6 +613,8 @@ func readCapture(stream *capture, generation uint64) tea.Cmd {
 }
 
 func (m *model) resetCapture() {
+	m.cancelAppOperation()
+	m.closePreview()
 	m.cancelTargetWait()
 	m.discovery++
 	m.historyRequest++
@@ -575,6 +652,8 @@ func (m *model) applyCapture(msg captured) tea.Cmd {
 		m.recompute()
 	}
 	if msg.done {
+		m.cancelAppOperation()
+		m.closePreview()
 		state := history.StatusCompleted
 		if !m.offline() {
 			state = history.StatusInterrupted
@@ -678,6 +757,20 @@ func (m *model) updateMatcher() {
 }
 
 func (m *model) open(next overlay) {
+	if m.viewOverlay == overlayPermissionControl && next != overlayPermissionControl {
+		m.cancelPermissionRead()
+	}
+	if m.viewOverlay == overlaySave && next != overlaySave {
+		if m.saveCancel != nil {
+			m.saveCancel()
+			m.saveCancel = nil
+		}
+		m.saveRequest++
+		m.save, m.saveCapturing, m.savePicking = pendingSave{}, false, false
+	}
+	if next != overlayNone && m.preview.enabled {
+		m.suspendPreviewForDialog()
+	}
 	m.viewOverlay = next
 	m.choice = 0
 	m.input = ""
@@ -700,9 +793,51 @@ func (m *model) move(offset int) {
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	wasQuitting := m.quitting
+	var cmd tea.Cmd
+	if handled, reply := m.handlePixelReply(msg); handled {
+		cmd = reply
+	} else {
+		_, cmd = m.update(msg)
+	}
+	resume := m.resumePreviewMotion()
+	graphics := m.pixelCommands()
+	if m.quitting && !wasQuitting {
+		return m, tea.Sequence(graphics, tea.Quit)
+	}
+	return m, tea.Batch(cmd, resume, graphics)
+}
+
+func (m *model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case startupTick:
+		return m, m.advanceStartup(msg)
+	case saveFinished:
+		m.applySave(msg)
+	case imageSavePrepared:
+		return m, m.applyPreparedImage(msg)
+	case destinationChosen:
+		return m, m.applyDestination(msg)
+	case appOperationFinished:
+		return m, m.applyAppOperation(msg)
+	case permissionStateLoaded:
+		m.applyPermissionState(msg)
+	case videoLoaded:
+		return m, m.applyVideo(msg)
+	case pixelProbeTimeout:
+		if msg.epoch == m.pixels.epoch && m.pixels.probing {
+			m.pixels.probing, m.preview.busy = false, false
+			m.preview.problem = "Terminal pixel support was not confirmed. Settings offers text snapshots; p retries the check."
+		}
 	case tea.WindowSizeMsg:
 		m.width, m.height = max(1, msg.Width), max(1, msg.Height)
+		m.resizePreview()
+	case previewLoaded:
+		return m, m.applyPreview(msg)
+	case previewTick:
+		if msg.epoch == m.preview.epoch && m.preview.enabled && m.preview.automatic {
+			return m, m.refreshPreview()
+		}
 	case devicesLoaded:
 		return m, m.applyDevices(msg)
 	case appsLoaded:
@@ -732,6 +867,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.appendInput(msg.Content)
 		}
 	case tea.MouseWheelMsg:
+		region := m.workspaceLayout().logs
+		if m.viewOverlay != overlayNone {
+			region = m.modalBounds()
+		}
+		if !region.contains(msg.X, msg.Y) {
+			return m, nil
+		}
 		switch msg.Button {
 		case tea.MouseWheelUp:
 			return m, m.scroll(-3)
@@ -739,6 +881,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.scroll(3)
 		}
 	case tea.MouseClickMsg:
+		m.startup.active = false
 		return m, m.click(msg.X, msg.Y)
 	case tea.KeyPressMsg:
 		return m, m.key(msg)
@@ -747,7 +890,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *model) canType() bool {
-	return m.editingFilter() || m.viewOverlay == overlayDevices || m.viewOverlay == overlayApps || m.viewOverlay == overlayPalette || m.viewOverlay == overlayHistory
+	return m.editingFilter() || m.isSelector() || m.viewOverlay == overlayThemePath || m.viewOverlay == overlayAppReset || m.viewOverlay == overlaySave && !m.save.writing && !m.saveCapturing && !m.savePicking && m.save.result == "" && (m.save.kind != saveImage || len(m.save.image) != 0)
 }
 
 func (m *model) editingFilter() bool {
@@ -756,7 +899,11 @@ func (m *model) editingFilter() bool {
 
 func (m *model) appendInput(text string) {
 	for _, r := range text {
-		if len(m.input) >= 512 {
+		limit := 512
+		if m.viewOverlay == overlaySave {
+			limit = 4096
+		}
+		if len(m.input) >= limit {
 			break
 		}
 		if unicode.IsPrint(r) {
@@ -781,13 +928,22 @@ func (m *model) scroll(offset int) tea.Cmd {
 		m.detailOffset = min(max(0, len(m.detailLines())-m.detailRows()), max(0, m.detailOffset+offset))
 	case overlayHelp:
 		m.detailOffset = min(max(0, len(m.helpLines())-m.detailRows()), max(0, m.detailOffset+offset))
-	case overlayDevices, overlayApps, overlayPalette, overlayHistory:
+	case overlaySave:
+		m.detailOffset = min(max(0, len(m.saveLines(m.modalLayout().innerWidth()))-m.detailRows()), max(0, m.detailOffset+offset))
+	case overlayFilters:
+		m.detailOffset = min(max(0, len(m.appliedFilterDetailLines(m.modalLayout().innerWidth()-2))-m.detailRows()), max(0, m.detailOffset+offset))
+	case overlayAppReset:
+		m.detailOffset = min(max(0, len(m.resetAppLines(m.modalLayout().innerWidth()-2))-m.detailRows()), max(0, m.detailOffset+offset))
+	case overlayMirrorStatus:
+		m.detailOffset = min(max(0, len(m.mirrorStatusLines(m.modalLayout().innerWidth()-2))-m.detailRows()), max(0, m.detailOffset+offset))
+	case overlayDevices, overlayApps, overlayPalette, overlaySettings, overlayHistory, overlayAppActions, overlayAppPermissions, overlayPermissionControl:
 		m.choice = min(max(0, len(m.choices())-1), max(0, m.choice+offset))
 	}
 	return nil
 }
 
 func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
+	m.startup.active = false
 	key := msg.String()
 	if key == "esc" && m.lifecycleCancel != nil {
 		m.lifecycleCancel()
@@ -798,19 +954,33 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if key == "ctrl+c" {
+		m.quitting = true
+		m.closePreview()
 		return tea.Quit
 	}
 	if m.viewOverlay != overlayNone {
 		return m.overlayKey(msg)
 	}
 	switch key {
-	case "up", "k":
+	case "x":
+		return m.perform(actionAppActions)
+	case "L":
+		return m.acceptAppAction(appStart)
+	case "ctrl+r":
+		return m.acceptAppAction(appRestart)
+	case "m":
+		return m.togglePreview()
+	case "p":
+		return m.refreshPreview()
+	case "v":
+		return m.togglePreviewAuto()
+	case "up", "k", "ctrl+p":
 		m.move(-1)
-	case "down", "j":
+	case "down", "j", "ctrl+n":
 		m.move(1)
-	case "pgup":
+	case "pgup", "ctrl+u":
 		m.move(-m.logRows())
-	case "pgdown":
+	case "pgdown", "ctrl+d":
 		m.move(m.logRows())
 	case "home", "g":
 		m.move(-len(m.visible))
@@ -835,6 +1005,8 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 		return m.perform(actionWake)
 	case "s":
 		return m.perform(actionRecord)
+	case "ctrl+s":
+		return m.perform(actionScreenshot)
 	case "h":
 		return m.perform(actionHistory)
 	case "R":
@@ -849,7 +1021,11 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 		return m.perform(actionHelp)
 	case ":", "ctrl+k":
 		m.open(overlayPalette)
+	case ",", "ctrl+,":
+		return m.perform(actionSettings)
 	case "q":
+		m.quitting = true
+		m.closePreview()
 		return tea.Quit
 	}
 	return nil
@@ -857,6 +1033,9 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 
 func (m *model) overlayKey(msg tea.KeyPressMsg) tea.Cmd {
 	key := msg.String()
+	if m.viewOverlay == overlaySave && m.save.writing {
+		return nil
+	}
 	if msg.Keystroke() == "shift+f" || msg.Keystroke() == "shift+F" {
 		key = "F"
 	}
@@ -867,6 +1046,8 @@ func (m *model) overlayKey(msg tea.KeyPressMsg) tea.Cmd {
 			direction = -1
 		}
 		switch m.viewOverlay {
+		case overlaySettings:
+			m.setSettingsCategory(m.settingsCategory + settingsCategory(direction))
 		case overlayApps:
 			m.setAppView((m.appView + appViewMode(direction) + appViewCount) % appViewCount)
 		case overlayDevices:
@@ -887,8 +1068,18 @@ func (m *model) overlayKey(msg tea.KeyPressMsg) tea.Cmd {
 		if m.viewOverlay == overlayApps {
 			return m.openDevicePicker()
 		}
+	case "left", "right":
+		if m.viewOverlay == overlaySettings {
+			direction := settingsCategory(1)
+			if key == "left" {
+				direction = -1
+			}
+			m.setSettingsCategory(m.settingsCategory + direction)
+		}
 	case "ctrl+r":
 		switch m.viewOverlay {
+		case overlayPermissionControl:
+			return m.readPermissionState()
 		case overlayDevices:
 			return m.discoverDevices(false)
 		case overlayApps:
@@ -897,6 +1088,10 @@ func (m *model) overlayKey(msg tea.KeyPressMsg) tea.Cmd {
 			return m.listHistory()
 		}
 	case "esc":
+		if m.viewOverlay == overlayPermissionControl {
+			m.open(overlayAppPermissions)
+			return nil
+		}
 		if m.viewOverlay == overlayHistory {
 			m.historyRequest++
 			m.loading = ""
@@ -921,9 +1116,9 @@ func (m *model) overlayKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "enter":
 		return m.accept()
-	case "up":
+	case "up", "ctrl+p":
 		return m.scroll(-1)
-	case "down":
+	case "down", "ctrl+n":
 		return m.scroll(1)
 	case "pgup":
 		return m.scroll(-m.overlayPageRows())
@@ -939,6 +1134,12 @@ func (m *model) overlayKey(msg tea.KeyPressMsg) tea.Cmd {
 		if m.canType() {
 			m.input = ""
 			m.inputChanged()
+		} else {
+			return m.scroll(-m.overlayPageRows())
+		}
+	case "ctrl+d":
+		if !m.canType() {
+			return m.scroll(m.overlayPageRows())
 		}
 	default:
 		if m.canType() {
@@ -950,9 +1151,9 @@ func (m *model) overlayKey(msg tea.KeyPressMsg) tea.Cmd {
 
 func (m *model) overlayPageRows() int {
 	switch m.viewOverlay {
-	case overlayDevices, overlayApps, overlayPalette, overlayHistory:
+	case overlayDevices, overlayApps, overlayPalette, overlaySettings, overlayHistory, overlayAppActions, overlayAppPermissions, overlayPermissionControl:
 		return m.selectorViewport().rows
-	case overlayDetail, overlayHelp:
+	case overlayDetail, overlayHelp, overlayFilters, overlayMirrorStatus:
 		return m.detailRows()
 	default:
 		return 1
@@ -960,6 +1161,21 @@ func (m *model) overlayPageRows() int {
 }
 
 func (m *model) accept() tea.Cmd {
+	if m.viewOverlay == overlayThemePath {
+		if err := applyTheme("", m.input); err != nil {
+			m.problem = err.Error()
+			return nil
+		}
+		m.problem, m.status = "", "Imported iTerm palette (this session)"
+		m.open(overlaySettings)
+		return nil
+	}
+	if m.viewOverlay == overlayAppReset {
+		return m.confirmAppReset()
+	}
+	if m.viewOverlay == overlaySave {
+		return m.acceptSave()
+	}
 	if m.editingFilter() {
 		if m.filterProblem != "" {
 			return nil
@@ -976,7 +1192,7 @@ func (m *model) accept() tea.Cmd {
 		m.recompute()
 		return nil
 	}
-	if m.viewOverlay == overlayHelp || m.viewOverlay == overlayDetail {
+	if m.viewOverlay == overlayHelp || m.viewOverlay == overlayDetail || m.viewOverlay == overlayFilters || m.viewOverlay == overlayMirrorStatus {
 		m.open(overlayNone)
 		return nil
 	}
@@ -986,6 +1202,29 @@ func (m *model) accept() tea.Cmd {
 	}
 	choice := choices[m.choice]
 	switch m.viewOverlay {
+	case overlayAppActions:
+		return m.acceptAppAction(appOperation(choice.index))
+	case overlayAppPermissions:
+		permission := m.appPermissionChoices()[choice.index]
+		if permission.unavailable != "" {
+			m.status = permission.unavailable
+			return nil
+		}
+		current, reason := m.selectedAppBinding()
+		if reason != "" || current != m.permissionBinding {
+			m.problem = "Selected app changed; reopen App Actions before granting a permission"
+			m.open(overlayNone)
+			return nil
+		}
+		return m.openPermissionControl(permission)
+	case overlayPermissionControl:
+		return m.acceptPermissionControl(appOperation(choice.index))
+	case overlaySettings:
+		entry := settingsEntries[choice.index]
+		if entry.theme != "" {
+			return m.selectTheme(entry.theme)
+		}
+		return m.perform(entry.action)
 	case overlayDevices:
 		if len(m.targets) > 0 {
 			return m.chooseTarget(m.targets[choice.index])
@@ -1006,6 +1245,55 @@ var levels = [...]logcat.Priority{"", logcat.Verbose, logcat.Debug, logcat.Info,
 
 func (m *model) perform(command action) tea.Cmd {
 	switch command {
+	case actionTabNew:
+		return requestTabAction(tabNew)
+	case actionTabNext:
+		return requestTabAction(tabNext)
+	case actionTabPrevious:
+		return requestTabAction(tabPrevious)
+	case actionTabClose:
+		return requestTabAction(tabClose)
+	case actionThemeTerminal:
+		return m.selectTheme("terminal")
+	case actionThemeImport:
+		m.open(overlayThemePath)
+	case actionAppActions:
+		m.open(overlayAppActions)
+	case actionSettings:
+		m.open(overlaySettings)
+	case actionInspectFilters:
+		m.detailOffset = 0
+		m.open(overlayFilters)
+	case actionMirrorStatus:
+		m.detailOffset = 0
+		m.open(overlayMirrorStatus)
+	case actionQualitySharp, actionQualityEconomy:
+		m.pausePreview(true)
+		m.options.MirrorQuality = "sharp"
+		if command == actionQualityEconomy {
+			m.options.MirrorQuality = "economy"
+		}
+		m.status = "Mirror quality: " + m.options.MirrorQuality
+	case actionSaveAuto:
+		m.options.SaveDialog = "auto"
+	case actionSaveNative:
+		m.options.SaveDialog = "native"
+	case actionSaveTerminal:
+		m.options.SaveDialog = "terminal"
+	case actionPreview:
+		return m.togglePreview()
+	case actionPixelRenderer:
+		m.setMirrorRenderer("kitty")
+	case actionTextRenderer:
+		m.setMirrorRenderer("text")
+	case actionPreviewRefresh:
+		return m.refreshPreview()
+	case actionPreviewAuto:
+		return m.togglePreviewAuto()
+	case actionPreviewLeft:
+		m.setPreviewSide(preferences.PreviewLeft)
+	case actionPreviewRight:
+		m.setPreviewSide(preferences.PreviewRight)
 	case actionDevice:
 		return m.openDevicePicker()
 	case actionWake:
@@ -1041,6 +1329,19 @@ func (m *model) perform(command action) tea.Cmd {
 	case actionSeverity:
 		m.minPriority = levels[(slices.Index(levels[:], m.minPriority)+1)%len(levels)]
 		m.recompute()
+	case actionClearFilters:
+		m.query, m.tag, m.regex, m.minPriority = "", "", "", ""
+		m.recompute()
+		m.status = "All filters cleared"
+	case actionLogColorsLevel:
+		m.logColorMode = "level"
+		m.status = "Log colors: severity levels (this session)"
+	case actionLogColorsErrors:
+		m.logColorMode = "errors"
+		m.status = "Log colors: errors only (this session)"
+	case actionLogColorsPlain:
+		m.logColorMode = "plain"
+		m.status = "Log colors: plain (this session)"
 	case actionPause:
 		m.paused = !m.paused
 		if m.paused {
@@ -1059,11 +1360,15 @@ func (m *model) perform(command action) tea.Cmd {
 			m.status = "No matching rows to export"
 			return nil
 		}
-		return m.exportSnapshot()
+		return m.openLogSave()
+	case actionScreenshot:
+		return m.openImageSave()
 	case actionHelp:
 		m.detailOffset = 0
 		m.open(overlayHelp)
 	case actionQuit:
+		m.quitting = true
+		m.closePreview()
 		return tea.Quit
 	}
 	return nil
