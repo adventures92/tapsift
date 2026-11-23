@@ -181,6 +181,9 @@ func (m *model) applyTargetFinished(msg targetFinished) tea.Cmd {
 
 // Clicks select rows; a second click on the active selector row opens it.
 func (m *model) click(x, y int) tea.Cmd {
+	if handled, cmd := m.previewClick(x, y); handled {
+		return cmd
+	}
 	if handled, cmd := m.modalClick(x, y); handled {
 		return cmd
 	}

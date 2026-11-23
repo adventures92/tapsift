@@ -48,17 +48,17 @@ func TestModalViewportFitsAndStaysCentered(t *testing.T) {
 
 func TestHelpOverlayKeepsBackgroundAndFooter(t *testing.T) {
 	m := newModel(context.Background(), Options{Demo: true})
-	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
-	m.Update(captured{events: []logcat.Event{{Message: "Background fixture"}}})
+	m.Update(tea.WindowSizeMsg{Width: 160, Height: 36})
+	m.Update(captured{events: []logcat.Event{{Timestamp: "12:34:56.789", Message: "Background fixture"}}})
 	m.open(overlayHelp)
 	frame := strings.Split(ansi.Strip(m.View().Content), "\n")
-	if !strings.Contains(frame[m.logViewport().bounds.y], "Background fixture") {
+	if !strings.Contains(frame[m.logViewport().bounds.y], "12:34:56.789") {
 		t.Fatal("dialog replaced the entire background log view")
 	}
 	if rule := frame[m.height-m.footerRows()]; rule != strings.Repeat("─", m.width) {
 		t.Fatalf("footer separation is missing: %q", rule)
 	}
-	if status := frame[m.height-2]; !strings.Contains(status, "1 shown") || !strings.Contains(status, "1 retained") || !strings.Contains(status, "DEMO") {
+	if status := frame[m.height-3]; !strings.Contains(status, "1 shown") || !strings.Contains(status, "1 retained") || !strings.Contains(status, "DEMO") {
 		t.Fatalf("status did not show counts and capture state: %q", status)
 	}
 }

@@ -8,21 +8,19 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/adventures92/tapsift/internal/logcat"
+	"github.com/adventures92/tapsift/internal/preferences"
 	"github.com/charmbracelet/x/ansi"
 )
 
 var (
-	ink           = lipgloss.NewStyle().Foreground(lipgloss.Color("#E4EBDD"))
+	ink           = lipgloss.NewStyle()
 	muted         = lipgloss.NewStyle().Foreground(lipgloss.Color("#A1AEA0"))
 	accent        = lipgloss.NewStyle().Foreground(lipgloss.Color("#BDE487")).Bold(true)
 	warning       = lipgloss.NewStyle().Foreground(lipgloss.Color("#EDBC77"))
 	failure       = lipgloss.NewStyle().Foreground(lipgloss.Color("#F3A296"))
 	selected      = lipgloss.NewStyle().Foreground(lipgloss.Color("#F0F7EC")).Background(lipgloss.Color("#35453B"))
-	header        = lipgloss.NewStyle().Foreground(lipgloss.Color("#E4EBDD")).Background(lipgloss.Color("#27342B")).Bold(true)
+	header        = ink.Bold(true)
 	divider       = lipgloss.NewStyle().Foreground(lipgloss.Color("#697E6F"))
-	scopeBar      = muted.Background(lipgloss.Color("#222C25"))
-	statusBar     = ink.Background(lipgloss.Color("#27342B"))
-	statusKeys    = muted.Background(lipgloss.Color("#222C25"))
 	backgroundDim = lipgloss.NewStyle().Foreground(lipgloss.Color("#65746A"))
 )
 
@@ -44,6 +42,34 @@ const (
 	actionReconnect
 	actionRecord
 	actionHistory
+	actionPreview
+	actionPreviewRefresh
+	actionPreviewAuto
+	actionPreviewLeft
+	actionPreviewRight
+	actionPixelRenderer
+	actionTextRenderer
+	actionLogColorsLevel
+	actionLogColorsErrors
+	actionLogColorsPlain
+	actionScreenshot
+	actionClearFilters
+	actionSettings
+	actionInspectFilters
+	actionQualitySharp
+	actionQualityEconomy
+	actionSaveAuto
+	actionSaveNative
+	actionSaveTerminal
+	actionAppActions
+	actionMirrorStatus
+	actionThemePreset
+	actionThemeTerminal
+	actionThemeImport
+	actionTabNew
+	actionTabNext
+	actionTabPrevious
+	actionTabClose
 )
 
 var actions = []struct {
@@ -53,14 +79,27 @@ var actions = []struct {
 }{
 	{actionDevice, "Choose device", "d"},
 	{actionApp, "Choose app", "a"},
+	{actionAppActions, "App Actions: start, restart and permissions", "x"},
 	{actionWake, "Send wake key to selected Android device", "w"},
 	{actionReconnect, "Reconnect original target and app", "R"},
 	{actionRecord, "Start or stop private session recording", "s"},
 	{actionHistory, "Open saved session history", "h"},
+	{actionPreview, "Preview whole Android display (experimental)", "m"},
+	{actionMirrorStatus, "Inspect mirror status and failure reason", ""},
+	{actionPreviewRefresh, "Refresh snapshot / retry video", "p"},
+	{actionPreviewAuto, "Start/stop mirror motion", "v"},
+	{actionSettings, "Open Settings", ","},
+	{actionTabNew, "New session tab", "Ctrl+T"},
+	{actionTabNext, "Next session tab", "]"},
+	{actionTabPrevious, "Previous session tab", "["},
+	{actionTabClose, "Close current session tab", "Ctrl+W"},
+	{actionScreenshot, "Save screenshot", "Ctrl+S"},
 	{actionSearch, "Search logs", "/"},
 	{actionTag, "Filter by exact tag", "t"},
 	{actionRegex, "Filter by regular expression", "r"},
 	{actionSeverity, "Cycle minimum severity", "l"},
+	{actionClearFilters, "Clear log filters", ""},
+	{actionInspectFilters, "Inspect applied filters", ""},
 	{actionPause, "Pause or resume the view", "Space"},
 	{actionFollow, "Follow newest log", "End"},
 	{actionExport, "Export filtered logs", "e"},
@@ -78,6 +117,20 @@ type listChoice struct {
 func (m *model) choices() []listChoice {
 	var choices []listChoice
 	switch m.viewOverlay {
+	case overlayPermissionControl:
+		choices = m.permissionControlChoices()
+	case overlayAppActions:
+		choices = m.appActionChoices()
+	case overlayAppPermissions:
+		for index, permission := range m.appPermissionChoices() {
+			label := "Allow / Revoke"
+			if permission.unavailable != "" {
+				label = "Disabled · " + permission.unavailable
+			}
+			choices = append(choices, listChoice{index: index, name: permission.label, label: label})
+		}
+	case overlaySettings:
+		choices = m.settingsChoices()
 	case overlayDevices:
 		choices = m.deviceChoices()
 	case overlayApps:
@@ -103,7 +156,26 @@ func (m *model) choices() []listChoice {
 			if m.actionUnavailable(command.id) {
 				continue
 			}
-			choices = append(choices, listChoice{index: index, name: command.name, label: command.key})
+			label := command.key
+			if command.id == actionPreviewLeft && m.preview.side == preferences.PreviewLeft ||
+				command.id == actionPreviewRight && m.preview.side == preferences.PreviewRight {
+				label = "current"
+			}
+			switch m.logColorMode {
+			case "level":
+				if command.id == actionLogColorsLevel {
+					label = "current"
+				}
+			case "plain":
+				if command.id == actionLogColorsPlain {
+					label = "current"
+				}
+			default:
+				if command.id == actionLogColorsErrors {
+					label = "current"
+				}
+			}
+			choices = append(choices, listChoice{index: index, name: command.name, label: label})
 		}
 	case overlayHistory:
 		for index, meta := range m.historyEntries {
@@ -131,7 +203,11 @@ func (m *model) View() tea.View {
 	if !m.hasLayout() {
 		content = cell("TapSift · enlarge terminal", m.width)
 	} else {
-		lines := append([]string{m.headerLine(), m.scopeLine()}, m.logPanel()...)
+		var lines []string
+		if !m.contextVisible() {
+			lines = append(lines, m.headerLine(), m.scopeLine())
+		}
+		lines = append(lines, m.workspaceLines()...)
 		if m.viewOverlay != overlayNone {
 			for index := range lines {
 				lines[index] = backgroundDim.Render(ansi.Strip(lines[index]))
@@ -148,12 +224,15 @@ func (m *model) View() tea.View {
 			))
 			content = canvas.Render()
 		}
+		if m.startup.active {
+			content = m.startupView(content)
+		}
 	}
 	view := tea.NewView(content)
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeCellMotion
 	view.WindowTitle = "TapSift"
-	view.BackgroundColor = lipgloss.Color("#181F1A")
+	view.BackgroundColor = themeBackground
 	return view
 }
 
@@ -165,19 +244,25 @@ func (m *model) headerLine() string {
 	if m.isIOS() {
 		name = "TapSift   │   iOS Simulator logs"
 	}
+	if m.originY > 0 {
+		name = "Android Logcat"
+		if m.isIOS() {
+			name = "iOS Simulator logs"
+		}
+	}
 	if m.options.Demo && !m.replaying {
 		name += "  ·  Demo"
 	}
-	return header.Render(col(" "+name, m.width))
+	return header.Render(col(" "+m.startupMark()+" "+name, m.width))
 }
 
 func (m *model) scopeLine() string {
 	device, app := m.currentDeviceLabel(), m.currentAppLabel()
 	if m.actionUnavailable(actionDevice) {
-		return scopeBar.Render(col(" Source  "+m.source, m.width))
+		return muted.Render(col(" Source  "+m.source, m.width))
 	}
 	deviceRegion, appRegion := m.scopeRegions()
-	deviceStyle, appStyle := scopeBar, scopeBar
+	deviceStyle, appStyle := muted, muted
 	appPrefix := " a App  "
 	if m.replaying {
 		appPrefix = " Replay app  "
@@ -243,23 +328,9 @@ func (m *model) captureLabel() string {
 
 func (m *model) logPanel() []string {
 	viewport := m.logViewport()
-	width := viewport.bounds.width
-	sideWidth := viewport.bounds.x - logSidebarGap
-	filter := "All levels"
-	if m.minPriority != "" {
-		filter = levelName(m.minPriority) + "+"
-	}
-	left := " Logs  ·  " + filter
-	if m.query != "" {
-		left += "  ·  text=" + m.query
-	}
-	if m.tag != "" {
-		left += "  ·  tag=" + m.tag
-	}
-	if m.regex != "" {
-		left += "  ·  regex=" + m.regex
-	}
-	logs := []string{accent.Render(cell(left, width)), m.columns(width)}
+	body := m.logBody()
+	width := body.width
+	logs := m.logHeaderLines(width, body.height)
 	if len(m.visible) == 0 {
 		logs = append(logs, muted.Render(cell("  "+m.emptyText(), width)))
 	} else {
@@ -267,19 +338,8 @@ func (m *model) logPanel() []string {
 			logs = append(logs, m.logRow(m.visible[index], width, index == m.cursor))
 		}
 	}
-	for len(logs) < viewport.rows+logHeadingRows {
+	for len(logs) < body.height {
 		logs = append(logs, "")
-	}
-	if sideWidth <= 0 {
-		return logs
-	}
-	contextLines := m.contextPanel(sideWidth)
-	for index := range logs {
-		var info string
-		if index < len(contextLines) {
-			info = contextLines[index]
-		}
-		logs[index] = pad(info, sideWidth) + divider.Render(" │ ") + logs[index]
 	}
 	return logs
 }
@@ -305,84 +365,83 @@ func (m *model) emptyText() string {
 	}
 }
 
-func (m *model) contextPanel(width int) []string {
-	label := func(value string) string { return muted.Render(cell(" "+value, width)) }
-	value := func(value string) string { return ink.Render(cell(" "+value, width)) }
-	lines := []string{accent.Render(" Source"), ""}
-	if m.options.Demo {
-		lines = append(lines, value("Demo fixture"), label("Simulated targets"))
-	} else if m.offline() {
-		lines = append(lines, value(m.source), label("Recorded Logcat"))
-	} else {
-		device := m.device.Serial
-		if device == "" {
-			device = "Choose a device  d"
-		}
-		app := m.app.Name
-		if app == "" {
-			app = "Choose an app  a"
-		}
-		lines = append(lines, label("DEVICE"), value(device))
-		if m.device.Model != "" {
-			lines = append(lines, label(m.device.Model))
-		}
-		lines = append(lines, "", label("APP"), value(app))
-		if m.app.UID != nil {
-			lines = append(lines, label(fmt.Sprintf("UID %d", *m.app.UID)))
-		} else if m.isIOS() && m.app.Name != "" {
-			lines = append(lines, label("Main executable · UTC"))
-		}
-	}
-	if bytes := m.store.Bytes(); bytes > 0 {
-		lines = append(lines, "", label("BUFFER"), value(fmt.Sprintf("%.1f KiB retained", float64(bytes)/1024)))
-	}
-	return lines
-}
-
 func (m *model) columns(width int) string {
-	title := "  L  TAG               MESSAGE"
-	if width >= 64 {
-		title = "  TIME           L  TAG               MESSAGE"
+	timeWidth, tagWidth := logColumns(width)
+	level := "LEVEL"
+	if logLevelWidth(width) < 6 {
+		level = "L"
 	}
-	return muted.Render(cell(title, width))
+	title := "  " + col("TIME", timeWidth) + col(level, logLevelWidth(width)) + col("TAG", tagWidth) + "MESSAGE"
+	return accent.Render(cell(title, width))
 }
 
 func (m *model) logRow(event logcat.Event, width int, active bool) string {
-	const levelWidth, tagWidth = 3, 18
+	levelWidth := logLevelWidth(width)
+	timeWidth, tagWidth := logColumns(width)
 	prefix := "  "
 	if active {
 		prefix = "▸ "
 	}
-	if width >= 64 {
+	if timeWidth != 0 {
 		timestamp := event.Timestamp
 		if _, after, found := strings.Cut(timestamp, " "); found {
 			timestamp = after
 		}
-		prefix += col(timestamp, 15)
+		prefix += col(timestamp, timeWidth-1) + " "
 	}
 	level := col(string(event.Priority), levelWidth)
-	tail := col(event.Tag, tagWidth) + cell(event.Message, max(0, width-lipgloss.Width(prefix)-levelWidth-tagWidth))
+	tailWidth := max(0, width-lipgloss.Width(prefix)-levelWidth)
+	tail := col(event.Tag, tagWidth-1) + " " + cell(event.Message, max(0, tailWidth-tagWidth))
+	base := ink
 	if active {
-		return selected.Render(pad(prefix+level+tail, width))
+		base = selected
+		tail = pad(tail, tailWidth)
 	}
-	levelStyle := muted
-	switch event.Priority {
-	case logcat.Warn:
-		levelStyle = warning
-	case logcat.Error, logcat.Fatal, logcat.Assert:
-		levelStyle = failure
-	case logcat.Info:
-		levelStyle = accent
+	alert := event.Priority == logcat.Error || event.Priority == logcat.Fatal || event.Priority == logcat.Assert
+	switch m.logColorMode {
+	case "plain":
+		return base.Render(prefix + level + tail)
+	case "level":
+		style := base
+		switch {
+		case alert:
+			style = base.Foreground(failure.GetForeground())
+		case event.Priority == logcat.Warn:
+			style = base.Foreground(warning.GetForeground())
+		case event.Priority == logcat.Info:
+			style = base.Foreground(accent.GetForeground())
+		default:
+			style = base.Foreground(muted.GetForeground())
+		}
+		return base.Render(prefix) + style.Render(level) + base.Render(tail)
+	default:
+		if alert {
+			base = base.Foreground(failure.GetForeground())
+		}
+		return base.Render(prefix + level + tail)
 	}
-	return muted.Render(prefix) + levelStyle.Render(level) + ink.Render(tail)
+}
+
+func logColumns(width int) (timeWidth, tagWidth int) {
+	if width >= 64 {
+		timeWidth = 15
+	} else if width >= 50 {
+		timeWidth = 13
+	}
+	return timeWidth, min(36, max(11, width/4))
 }
 
 func (m *model) footer() []string {
 	var lines []string
-	if m.footerRows() == 3 {
+	if m.footerRows() >= 3 {
 		lines = append(lines, divider.Render(strings.Repeat("─", m.width)))
 	}
-	return append(lines, m.statusLine(), m.keysLine())
+	lines = append(lines, m.statusLine())
+	if m.footerRows() == 4 {
+		notice, style := m.notice()
+		lines = append(lines, style.Render(col(" "+notice, m.width)))
+	}
+	return append(lines, m.keysLine())
 }
 
 func (m *model) statusLine() string {
@@ -410,22 +469,36 @@ func (m *model) statusLine() string {
 			count += fmt.Sprintf(" +%d lost", lost)
 		}
 	}
-	return splitLine(statusBar, " "+count, state+" ", m.width)
+	return splitLine(ink, " "+count, state+" ", m.width)
 }
 
 func (m *model) keysLine() string {
 	notice, style := m.notice()
-	if notice != "" {
-		return splitLine(style.Background(modalBackground), " "+notice, "? shortcuts ", m.width)
+	if notice != "" && m.footerRows() < 4 {
+		return splitLine(style, " "+notice, "? shortcuts ", m.width)
 	}
-	keys := " / search  t tag  r regex  Space pause  h history  Ctrl+K commands  ? shortcuts"
+	hints := [][2]string{{"d", "Device"}, {"a", "App"}, {"x", "Actions"}, {"m", "Mirror"}, {"/", "Filter"}, {"e", "Export"}, {"Ctrl+S", "PNG"}, {",", "Settings"}, {"Ctrl+K", "Commands"}, {"?", "Help"}}
+	if m.width >= 140 {
+		hints = append([][2]string{{"L", "Start"}, {"Ctrl+R", "Restart"}}, hints...)
+	}
+	if m.width < 120 {
+		hints = [][2]string{{"x", "Actions"}, {"m", "Mirror"}, {"/", "Filter"}, {"e", "Export"}, {",", "Settings"}, {"?", "Help"}}
+	}
 	if m.width < 80 {
-		keys = " / search  Ctrl+K commands  ? shortcuts"
+		hints = [][2]string{{"x", "Actions"}, {"/", "Filter"}, {",", "Settings"}, {"?", "Help"}}
 	}
 	if m.width < 46 {
-		keys = " Ctrl+K commands   ? shortcuts"
+		hints = [][2]string{{"x", "Actions"}, {",", "Settings"}, {"?", "Help"}}
 	}
-	return statusKeys.Render(col(keys, m.width))
+	var keys strings.Builder
+	for index, hint := range hints {
+		if index > 0 {
+			keys.WriteString("  ")
+		}
+		keys.WriteString(accent.Render(hint[0]))
+		keys.WriteString(muted.Render(" " + hint[1]))
+	}
+	return pad(ansi.Truncate(" "+keys.String(), m.width, ""), m.width)
 }
 
 func (m *model) notice() (string, lipgloss.Style) {
@@ -436,8 +509,14 @@ func (m *model) notice() (string, lipgloss.Style) {
 		return m.problem, failure
 	case m.lifecycleStatus != "":
 		return m.lifecycleStatus, accent
+	case m.appOpStatus != "":
+		return m.appOpStatus, accent
 	case m.loading != "":
 		return m.loading + "…", muted
+	case m.preview.enabled && m.preview.problem != "":
+		return "Screen preview: " + m.preview.problem, failure
+	case m.preview.layoutProblem != "":
+		return m.preview.layoutProblem, failure
 	case m.status != "":
 		return m.status, accent
 	default:
@@ -446,6 +525,12 @@ func (m *model) notice() (string, lipgloss.Style) {
 }
 
 func (m *model) actionUnavailable(id action) bool {
+	if id == actionScreenshot {
+		return !m.previewAvailable()
+	}
+	if id == actionPreview || id == actionPreviewRefresh || id == actionPreviewAuto {
+		return !m.previewAvailable() || id != actionPreview && !m.preview.enabled
+	}
 	if m.options.Demo && !m.replaying && (id == actionDevice || id == actionApp) {
 		return false
 	}

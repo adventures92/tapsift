@@ -5,3 +5,8 @@
 *.test
 coverage.out
 .DS_Store
+
+# Default interactive exports may contain private device logs.
+/tapsift-*.log
+/tapsift-*.log.meta.json
+/tapsift-screen-*.png

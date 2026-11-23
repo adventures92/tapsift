@@ -19,10 +19,11 @@ import (
 	"github.com/adventures92/tapsift/internal/logcat"
 	"github.com/adventures92/tapsift/internal/preferences"
 	"github.com/adventures92/tapsift/internal/simulator"
+	"github.com/adventures92/tapsift/internal/themes"
 	"github.com/adventures92/tapsift/internal/tui"
 )
 
-const help = `TapSift — Android Logcat and iOS Simulator unified logs.
+var help = `TapSift — Android Logcat and iOS Simulator unified logs.
 
 Usage:
   tapsift [tui] [--demo | --file PATH | --device SERIAL --app PACKAGE]
@@ -39,6 +40,19 @@ Usage:
   tapsift query --session ID [--history-dir DIR] [filter options]
   tapsift favorites
 
+TUI appearance and experimental mirror options (screen capture starts with m):
+  --mirror-renderer auto|kitty|text  Pixel video for live Android, text snapshots in demo
+  --ffmpeg PATH                    FFmpeg executable for pixel video (default PATH lookup)
+  --mirror-quality sharp|economy   Sharp 720p (default) or economy 480p video
+  --save-dialog auto|native|terminal Native macOS Save dialog or terminal path entry
+  --no-animation                   Disable the brief centered startup animation
+  --theme NAME                     Built-in palette (default github-dark) or terminal
+  --theme-file PATH                Import an exported XML .itermcolors palette
+
+Built-in themes:
+  ` + strings.Join(themes.Names(), "\n  ") + `
+  terminal (use the terminal ANSI palette)
+
 Log options:
   --level all|V|D|I|W|E|F Minimum displayed severity (default V)
   --tag TAG              Exact tag (repeatable, OR)
@@ -49,7 +63,7 @@ Log options:
   --format text|json|raw Query defaults to JSON; dump defaults to threadtime raw
   --summary              Aggregate retained matching records
   --all                  Explicitly capture all device apps
-  --file -               Read threadtime records from stdin
+  --file -               Read stdin in logs/query/dump; TUI needs a regular file
   --save                 Save unfiltered source records in private, bounded history
   --session ID           Use saved history for TUI, logs or query
   --history-dir DIR      Override the local history directory
@@ -107,9 +121,19 @@ func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer
 	fs.SetOutput(errOut)
 	adbPath := fs.String("adb", "", "ADB executable")
 	var emulatorPath string
+	var mirrorRenderer, mirrorQuality, saveDialog, ffmpegPath string
+	var noAnimation bool
+	var themeName, themeFile string
 	xcrunPath := fs.String("xcrun", "", "xcrun executable for iOS Simulator")
 	if command == "tui" {
 		fs.StringVar(&emulatorPath, "emulator", "", "Android Emulator executable")
+		fs.StringVar(&mirrorRenderer, "mirror-renderer", "auto", "Mirror renderer: auto, kitty, or text")
+		fs.StringVar(&ffmpegPath, "ffmpeg", "", "FFmpeg executable for live video")
+		fs.StringVar(&mirrorQuality, "mirror-quality", "sharp", "Mirror video quality: sharp or economy")
+		fs.StringVar(&saveDialog, "save-dialog", "auto", "Save destination: auto, native, or terminal")
+		fs.BoolVar(&noAnimation, "no-animation", false, "Disable startup animation")
+		fs.StringVar(&themeName, "theme", "github-dark", "Built-in theme or terminal palette")
+		fs.StringVar(&themeFile, "theme-file", "", "Exported .itermcolors palette")
 	}
 	historyDir := fs.String("history-dir", "", "Private history directory")
 	sessionID := fs.String("session", "", "Saved session ID")
@@ -161,7 +185,7 @@ func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer
 	allowed := map[string]map[string]bool{
 		"devices": {"adb": true},
 		"apps":    {"adb": true, "device": true, "xcrun": true},
-		"tui":     {"adb": true, "device": true, "app": true, "demo": true, "file": true, "save": true, "session": true, "history-dir": true, "emulator": true, "xcrun": true},
+		"tui":     {"adb": true, "device": true, "app": true, "demo": true, "file": true, "save": true, "session": true, "history-dir": true, "emulator": true, "xcrun": true, "mirror-renderer": true, "mirror-quality": true, "save-dialog": true, "ffmpeg": true, "no-animation": true, "theme": true, "theme-file": true},
 	}
 	if flags, ok := allowed[command]; ok {
 		var invalid string
@@ -223,6 +247,10 @@ func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer
 		return tui.Run(ctx, tui.Options{
 			ADBPath: *adbPath, Device: *device, App: *app, File: *file, Demo: *demoMode, DemoLog: demo,
 			HistoryDir: *historyDir, Session: *sessionID, Save: *save, EmulatorPath: emulatorPath, XcrunPath: *xcrunPath,
+			MirrorRenderer: mirrorRenderer, FFmpegPath: ffmpegPath,
+			MirrorQuality: mirrorQuality, SaveDialog: saveDialog,
+			NoAnimation: noAnimation,
+			Theme:       themeName, ThemeFile: themeFile,
 		})
 	case "logs", "query", "dump":
 	default:
