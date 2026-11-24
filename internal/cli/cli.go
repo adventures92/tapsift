@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/adventures92/tapsift/internal/adb"
+	"github.com/adventures92/tapsift/internal/brand"
 	"github.com/adventures92/tapsift/internal/devices"
 	"github.com/adventures92/tapsift/internal/history"
 	"github.com/adventures92/tapsift/internal/logcat"
@@ -39,6 +42,7 @@ Usage:
   tapsift history show --id ID [--history-dir DIR]
   tapsift query --session ID [--history-dir DIR] [filter options]
   tapsift favorites
+  tapsift version [--json]
 
 TUI appearance and experimental mirror options (screen capture starts with m):
   --mirror-renderer auto|kitty|text  Pixel video for live Android, text snapshots in demo
@@ -86,22 +90,26 @@ func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
 // Run keeps the noninteractive command contract separate from terminal rendering.
 func Run(ctx context.Context, args []string, in io.Reader, out, errOut io.Writer, demo []byte) error {
 	if len(args) > 0 && (args[0] == "help" || args[0] == "--help" || args[0] == "-h") {
-		_, err := io.WriteString(out, help)
+		_, err := io.WriteString(out, brand.Banner()+"\n"+help)
 		return err
 	}
 	command := "tui"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		command, args = args[0], args[1:]
 	}
+	if command != "tui" {
+		// Interactive SIGINT belongs to the TUI's confirmation handler.
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+		defer stop()
+	}
 	switch command {
 	case "targets", "boot", "wake":
 		return runTargets(ctx, command, args, out, errOut)
 	case "history":
 		return runHistory(args, out, errOut)
-	}
-	if command == "version" {
-		_, err := fmt.Fprintln(out, "tapsift dev (prototype)")
-		return err
+	case "version":
+		return runVersion(args, out, errOut)
 	}
 	if command == "favorites" {
 		if len(args) != 0 {

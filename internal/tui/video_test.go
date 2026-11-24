@@ -106,7 +106,7 @@ func TestQueuedPixelMessagesCannotReviveClosedOrReplacedSource(t *testing.T) {
 			case "close":
 				m.closePreview()
 			case "quit":
-				m.key(tea.KeyPressMsg{Code: 'q'})
+				finishPreviewFixtureQuit(t, m)
 			}
 			if out := fmt.Sprint(raw.Msg); out != "" {
 				t.Fatal("stale queued raw message recreated an image")

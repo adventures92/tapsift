@@ -1,0 +1,44 @@
+version: 2
+project_name: tapsift
+before:
+  hooks:
+    - go mod verify
+builds:
+  - id: tapsift
+    main: ./cmd/tapsift
+    binary: tapsift
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath, -mod=readonly]
+    ldflags:
+      - >-
+        -s -w
+        -X github.com/adventures92/tapsift/internal/buildinfo.Version=v{{ .Version }}
+        -X github.com/adventures92/tapsift/internal/buildinfo.Commit={{ if .IsSnapshot }}{{ .Env.TAPSIFT_RELEASE_COMMIT }}{{ else }}{{ .FullCommit }}{{ end }}
+        -X github.com/adventures92/tapsift/internal/buildinfo.Date={{ .Date }}
+archives:
+  - formats: [tar.gz]
+    name_template: 'tapsift_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+      - docs/*.md
+      - src: bin/release-licenses/THIRD_PARTY_NOTICES.txt
+        dst: licenses
+        strip_parent: true
+checksum:
+  name_template: 'tapsift_{{ .Version }}_checksums.txt'
+  algorithm: sha256
+snapshot:
+  version_template: '0.1.0-local'
+changelog:
+  disable: true
+release:
+  github:
+    owner: adventures92
+    name: tapsift
+  draft: true
+  prerelease: false

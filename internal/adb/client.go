@@ -1,6 +1,7 @@
 package adb
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,8 +17,11 @@ import (
 	"github.com/adventures92/tapsift/internal/logcat"
 )
 
+const maxInventoryBytes = 4 << 20
+
 var (
 	errUnexpectedOutput = errors.New("unexpected adb output")
+	errInventoryLimit   = errors.New("ADB inventory exceeds the 4 MiB output limit")
 	ErrUIDUnsupported   = errors.New("device logcat does not support UID filtering")
 	packageName         = regexp.MustCompile(`^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*$`)
 )
@@ -253,17 +257,38 @@ func (c Client) command(ctx context.Context, args ...string) *exec.Cmd {
 }
 
 func (c Client) output(ctx context.Context, operation string, args ...string) ([]byte, error) {
+	childCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stdout := inventoryOutput{cancel: cancel}
 	var stderr diagnostics
-	cmd := c.command(ctx, args...)
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
+	cmd := c.command(childCtx, args...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if stdout.exceeded {
+		return nil, fmt.Errorf("%s: %w", operation, errInventoryLimit)
 	}
 	if err != nil {
 		return nil, commandError(operation, err, stderr.String(), false)
 	}
-	return output, nil
+	return stdout.data.Bytes(), nil
+}
+
+type inventoryOutput struct {
+	data     bytes.Buffer
+	cancel   context.CancelFunc
+	exceeded bool
+}
+
+func (o *inventoryOutput) Write(p []byte) (int, error) {
+	if len(p) > maxInventoryBytes-o.data.Len() {
+		o.exceeded = true
+		o.cancel()
+		return 0, errInventoryLimit
+	}
+	return o.data.Write(p)
 }
 
 type diagnostics struct {

@@ -199,10 +199,15 @@ func (m *model) choices() []listChoice {
 }
 
 func (m *model) View() tea.View {
-	var content string
-	if !m.hasLayout() {
+	content, splash := "", false
+	if m.startup.active {
+		content, splash = m.startupScreen(m.width, m.height)
+	}
+	switch {
+	case splash: // the logo plays alone; the workspace renders once it ends
+	case !m.hasLayout():
 		content = cell("TapSift · enlarge terminal", m.width)
-	} else {
+	default:
 		var lines []string
 		if !m.contextVisible() {
 			lines = append(lines, m.headerLine(), m.scopeLine())
@@ -223,9 +228,6 @@ func (m *model) View() tea.View {
 				lipgloss.NewLayer(m.modal(layout)).X(layout.bounds.x).Y(layout.bounds.y).Z(1),
 			))
 			content = canvas.Render()
-		}
-		if m.startup.active {
-			content = m.startupView(content)
 		}
 	}
 	view := tea.NewView(content)

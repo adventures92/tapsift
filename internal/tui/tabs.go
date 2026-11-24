@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ const (
 	tabNext
 	tabPrevious
 	tabClose
+	tabQuit
 )
 
 func requestTabAction(action tabAction) tea.Cmd { return func() tea.Msg { return action } }
@@ -50,6 +52,9 @@ type tabWorkspace struct {
 	imageID       uint32
 	config        preferences.Config
 	quitting      bool
+	exitPrompt    *exitConfirmation
+	exitTrace     *exitTrace
+	exitSignals   <-chan os.Signal
 
 	closingTabs     atomic.Int32
 	captureGate     sync.Mutex
@@ -95,7 +100,7 @@ func (w *tabWorkspace) Init() tea.Cmd {
 	cmd := tab.model.Init()
 	w.config = tab.model.config
 	w.updateSummary()
-	return routeTabCmd(tab.id, cmd)
+	return tea.Batch(routeTabCmd(tab.id, cmd), w.waitExitSignal())
 }
 
 // Batch commands can contain a mixture of capture, timer, and terminal messages.
@@ -123,6 +128,12 @@ func routeTabCmd(id uint64, cmd tea.Cmd) tea.Cmd {
 }
 
 func (w *tabWorkspace) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if key, ok := msg.(tea.KeyPressMsg); ok {
+		switch key.String() {
+		case "q", "ctrl+c", "ctrl+w":
+			w.traceExit("key_" + key.String())
+		}
+	}
 	if raw, ok := msg.(tea.RawMsg); ok {
 		if deletion, ok := raw.Msg.(tabImageDeletes); ok {
 			for _, id := range deletion {
@@ -140,6 +151,19 @@ func (w *tabWorkspace) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (w *tabWorkspace) update(msg tea.Msg) tea.Cmd {
+	if sig, ok := msg.(exitSignalMsg); ok {
+		return w.handleExitSignal(sig)
+	}
+	if w.exitPrompt != nil {
+		switch input := msg.(type) {
+		case tea.KeyPressMsg:
+			return w.exitKey(input)
+		case tea.MouseClickMsg:
+			return w.exitClick(input)
+		case tea.MouseWheelMsg, tea.PasteMsg:
+			return nil
+		}
+	}
 	switch msg := msg.(type) {
 	case tabMsg:
 		index := slices.IndexFunc(w.tabs, func(tab sessionTab) bool { return tab.id == msg.id })
@@ -151,7 +175,7 @@ func (w *tabWorkspace) update(msg tea.Msg) tea.Cmd {
 			// The child payload revalidates its epoch and visibility at delivery.
 			return func() tea.Msg { return inner }
 		case tabAction:
-			if index == w.active {
+			if index == w.active && w.exitPrompt == nil {
 				return w.performTabAction(inner)
 			}
 			return nil
@@ -184,7 +208,7 @@ func (w *tabWorkspace) update(msg tea.Msg) tea.Cmd {
 	case tea.KeyPressMsg:
 		switch msg.String() {
 		case "ctrl+c":
-			return w.quit()
+			return w.requestExit(false)
 		case "ctrl+t":
 			return w.performTabAction(tabNew)
 		case "ctrl+w":
@@ -193,7 +217,7 @@ func (w *tabWorkspace) update(msg tea.Msg) tea.Cmd {
 		if w.current().model.viewOverlay == overlayNone {
 			switch msg.String() {
 			case "q":
-				return w.quit()
+				return w.requestExit(false)
 			case "]":
 				return w.performTabAction(tabNext)
 			case "[":
@@ -229,6 +253,12 @@ func (w *tabWorkspace) tabChangeAllowed() bool {
 }
 
 func (w *tabWorkspace) performTabAction(action tabAction) tea.Cmd {
+	if w.exitPrompt != nil {
+		return nil
+	}
+	if action == tabQuit || action == tabClose && len(w.tabs) == 1 {
+		return w.requestExit(false)
+	}
 	if !w.tabChangeAllowed() {
 		return nil
 	}
@@ -253,7 +283,7 @@ func (w *tabWorkspace) performTabAction(action tabAction) tea.Cmd {
 		if options.File != "" || options.Session != "" {
 			init = child.Init()
 		} else {
-			init = tea.Batch(child.openDevicePicker(), child.beginStartup())
+			init = child.openDevicePicker() // the logo plays once, at launch, not per tab
 		}
 		return tea.Batch(switching, routeTabCmd(tab.id, init))
 	case tabNext:
@@ -261,16 +291,17 @@ func (w *tabWorkspace) performTabAction(action tabAction) tea.Cmd {
 	case tabPrevious:
 		return w.activate((w.active + len(w.tabs) - 1) % len(w.tabs))
 	case tabClose:
-		if len(w.tabs) == 1 {
-			return w.quit()
-		}
-		index := w.active
-		closed := w.tabs[index]
-		w.tabs = slices.Delete(w.tabs, index, index+1)
-		w.active = min(index, len(w.tabs)-1)
-		return tea.Batch(w.closeTab(closed), w.showCurrent())
+		return w.requestExit(true)
 	}
 	return nil
+}
+
+func (w *tabWorkspace) closeCurrentTab() tea.Cmd {
+	index := w.active
+	closed := w.tabs[index]
+	w.tabs = slices.Delete(w.tabs, index, index+1)
+	w.active = min(index, len(w.tabs)-1)
+	return tea.Batch(w.closeTab(closed), w.showCurrent())
 }
 
 func (w *tabWorkspace) activate(index int) tea.Cmd {
@@ -296,12 +327,14 @@ func (w *tabWorkspace) showCurrent() tea.Cmd {
 }
 
 func (w *tabWorkspace) quit() tea.Cmd {
+	w.traceExit("quit")
 	cmd := w.stopAll()
 	return tea.Sequence(cmd, tea.Quit)
 }
 
 func (w *tabWorkspace) stopAll() tea.Cmd {
 	w.quitting = true
+	w.exitPrompt = nil
 	var deletes tabImageDeletes
 	for _, tab := range w.tabs {
 		deletes = append(deletes, w.stopTab(tab)...)
@@ -392,7 +425,18 @@ func (w *tabWorkspace) View() tea.View {
 		view.AltScreen = true
 		return view
 	}
-	view := w.current().model.View()
+	current := w.current().model
+	if current.startup.active {
+		if splash, ok := current.startupScreen(w.width, w.height); ok {
+			view := current.View()
+			view.Content, view.Cursor = splash, nil
+			if w.exitPrompt != nil {
+				view.Content = w.exitView(view.Content)
+			}
+			return view
+		}
+	}
+	view := current.View()
 	bar := w.tabBar()
 	if w.height <= 1 {
 		view.Content, view.Cursor = bar, nil
@@ -403,6 +447,10 @@ func (w *tabWorkspace) View() tea.View {
 			cursor.Y++
 			view.Cursor = &cursor
 		}
+	}
+	if w.exitPrompt != nil {
+		view.Content = w.exitView(view.Content)
+		view.Cursor = nil
 	}
 	return view
 }

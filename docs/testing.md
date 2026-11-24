@@ -11,6 +11,27 @@ go build -trimpath -o bin/tapsift ./cmd/tapsift
 
 Tests use synthetic events, temporary private storage and fake ADB, emulator and Xcode executables. They must not start an ADB daemon, boot a real device, launch an app or save real logs. Run the affected package tests while developing, then the full checks for changes that cross package boundaries.
 
+## Exit diagnostics
+
+Run `TAPSIFT_EXIT_TRACE=1 ./bin/tapsift` to investigate a missing exit confirmation. After shutdown, TapSift prints the path to a private temporary JSONL report. It records the executable path and SHA-256, build metadata, quit keys, confirmation decisions, session-state booleans and counts, and whether the program context was canceled. It does not record app names, device identifiers, log contents, filter text or other keystrokes. Reports are bounded to 64 events plus the final result. Diagnostics are off by default and do not upload anything.
+
+## Automated acceptance
+
+Build TapSift, then run the Python 3 standard-library harness on macOS or Linux.
+
+```sh
+make build
+python3 scripts/acceptance.py
+```
+
+`make acceptance` builds and runs the harness. `make qa` also runs the Go race suite and vet. The CI definition runs synthetic acceptance on its stable-Go macOS/Linux jobs and keeps the generated reports as artifacts; hosted execution remains a separate verification step.
+
+The harness runs the offline CLI, synthetic PTY and fake-platform suites against `bin/tapsift`. Use `--binary PATH` for another build. Use `--case offline`, `--case pty` or `--case platform` to select a suite. Repeat `--case` to select several.
+
+Open the printed `acceptance.md` for the result and `acceptance.json` for commands, binary version and SHA-256, host metadata, step timings and failure stderr. The harness runs in a private synthetic environment and exits nonzero if a selected suite fails. Reports use private files in a temporary directory outside the repository. Use `--report-dir PATH` to choose an external destination. Existing reports are preserved.
+
+Live Android and Simulator behavior, the native Save panel and actual terminal rendering remain **not verified** by this harness. Fixture results and native product acceptance have separate report fields.
+
 ## Interaction checks
 
 Use `./bin/tapsift --demo` for keyboard and mouse checks without a device. Check an 80×24 terminal and a wider terminal, then resize with a picker open. At very small sizes, the UI may ask for a larger terminal.
@@ -26,14 +47,20 @@ Use `./bin/tapsift --demo` for keyboard and mouse checks without a device. Check
 | Filter, pause, inspect details, export, and resume | Applied chips and a divider precede the log columns. Drafts are labeled. **Inspect applied filters** shows full values and **Clear log filters** resets them. Pausing freezes the view while capture continues. |
 | Press `,` and switch categories with `Tab` or a click | Layout, Mirror, Logs, Files and Appearance expose their settings. Error rows retain the error color while selected. Plain mode retains severity letters. Context stays left when Mirror placement changes. |
 | Switch Appearance or pass `--theme` / `--theme-file` | GitHub Dark, GitHub Light, Dracula, terminal ANSI and a valid `.itermcolors` export apply to every tab for the current run. Bad imports leave the current palette intact. |
-| Start demo with and without `--no-animation` | The centered opening screen leaves source initialization running. The first keystroke dismisses it and still invokes its shortcut. `--no-animation` and reduced motion skip the screen. |
+| Start demo with and without `--no-animation` | The logo plays alone, with no workspace or tab bar showing, while source initialization runs; the workspace appears when it ends. Ctrl+T opens a new tab without it. The first keystroke dismisses it and still invokes its shortcut. `--no-animation` and reduced motion skip the screen. |
 | Save with `e`, `Ctrl+S` or the Mirror button | Filtered rows or current pixels freeze before destination selection. A fresh PNG is prepared when no frame exists. Confirmed paths are private and exclusive. Cancelling writes nothing, collisions preserve existing files and success shows the full path. |
 | Open `x` and select Stop. Use `L` and `Ctrl+R` from logs for Start and Restart | Demo reports simulated actions. Use the app picker to change capture scope. File and history replay disable app actions. |
 | Open **Manage permissions**, select one permission, then Allow or Revoke | Selecting a permission opens controls. The fake Android path reads the current grant, changes only the requested permission, then rereads. Demo and Simulator keep the grant unknown. Keep the same target and app through the flow. |
 | In Android demo, open **Clear data and restart** | Below 60×21 the action is disabled. Verify `Esc`, wrong text, resizing below the limit and a stale selection cannot confirm. Exact `RESET` plus `Enter` reports simulated success. |
-| Open `--file` with a threadtime log, then try a directory or a named pipe | The TUI accepts a regular file. CLI snapshot commands can read from stdin with `--file -`. |
+| Open `--file` with a threadtime log, then try a directory or a named pipe | Both interfaces accept a regular file and promptly reject nonregular paths. CLI snapshot commands can read from stdin with `--file -`. |
 | Save with `s`, open History with `h`, and replay | Recording is opt-in; saved identity, completion status and retained evidence survive reopening. |
 | Close a dialog or quit | Dialog input does not affect underlying logs. The terminal is restored on exit. |
+| Quit while capturing, recording, mirroring or saving | `q`, `Ctrl+C`, Commands → Quit and last-tab `Ctrl+W` open a centered confirmation. Default `Enter`, `Esc` and `Ctrl+C` keep work running; repeated `q` does not exit. Confirm via the visible Exit button or `Tab` then `Enter`. Background captures keep receiving events while the prompt is open. |
+| Quit after device capture stops or disconnects | A selected device/app session still asks for confirmation, including in background tabs. Cancel preserves its retained logs. The dialog does not claim the stopped capture is running. |
+| Quit an empty workspace or completed offline session | `q`, `Ctrl+C` and last-tab `Ctrl+W` still ask for confirmation. Default `Enter` keeps the workspace open. |
+| Send OS interrupts to the TUI | `SIGINT` opens the same confirmation; another `SIGINT` cancels it without stopping capture. The listener remains active for subsequent interrupts. `SIGTERM` exits and cleans up without asking. Noninteractive device captures still cancel on interrupts. |
+| Cancel exit from an editor, a still screenshot or an active Mirror | Draft input and source identity survive; a completed still frame and timestamp stay unchanged. Motion pauses for the dialog and resumes only for the same eligible source. |
+| Close an active tab, or resize an exit prompt | Confirmation closes only the selected tab. Other tabs keep capturing. Mouse and paste input cannot reach the workspace behind the prompt. Below the button layout size, `Enter` keeps running even if Exit was selected before resize; only the advertised `y` confirms. |
 
 Demo device operations are simulated and demo preferences are memory-only. Explicit recording/export still writes the synthetic evidence requested by the user.
 

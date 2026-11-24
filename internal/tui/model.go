@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -77,8 +79,20 @@ func Run(ctx context.Context, options Options) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	trace, err := openExitTrace()
+	if err != nil {
+		return err
+	}
+	defer trace.close()
 	workspace := newTabWorkspace(ctx, options)
-	_, err := tea.NewProgram(workspace, tea.WithContext(ctx)).Run()
+	workspace.exitTrace = trace
+	signals := make(chan os.Signal, 4)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	workspace.exitSignals = signals
+	_, err = tea.NewProgram(workspace, tea.WithContext(ctx), tea.WithoutSignalHandler()).Run()
+	workspace.traceExit("program_returned")
+	trace.write(map[string]any{"event": "program_end", "error": err != nil, "context_canceled": ctx.Err() != nil, "workspace_quitting": workspace.quitting})
 	cancel()
 	cleanupErr := workspace.Close()
 	_, _ = os.Stdout.WriteString(workspace.TerminalCleanup())
@@ -470,8 +484,8 @@ func (m *model) selectDeviceWithID(device adb.Device, targetID string, initial b
 		m.problem = "Device " + device.Serial + " is " + device.State
 		return nil
 	}
-	if strings.HasPrefix(targetID, "avd:") && device.TransportID == "" {
-		m.problem = "Refresh targets: this AVD has no verified ADB transport. Update Platform Tools if necessary."
+	if (strings.HasPrefix(targetID, "avd:") || strings.HasPrefix(device.Serial, "emulator-")) && device.TransportID == "" {
+		m.problem = "Refresh targets: this emulator has no verified ADB transport. Update Platform Tools if necessary."
 		return nil
 	}
 	client := adb.New(m.ensureLifecycle().ADBPath())
@@ -954,9 +968,7 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	if key == "ctrl+c" {
-		m.quitting = true
-		m.closePreview()
-		return tea.Quit
+		return requestTabAction(tabQuit)
 	}
 	if m.viewOverlay != overlayNone {
 		return m.overlayKey(msg)
@@ -1024,9 +1036,7 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 	case ",", "ctrl+,":
 		return m.perform(actionSettings)
 	case "q":
-		m.quitting = true
-		m.closePreview()
-		return tea.Quit
+		return requestTabAction(tabQuit)
 	}
 	return nil
 }
@@ -1233,6 +1243,9 @@ func (m *model) accept() tea.Cmd {
 	case overlayApps:
 		return m.selectApp(m.apps[choice.index])
 	case overlayPalette:
+		if actions[choice.index].id == actionQuit {
+			return m.perform(actionQuit)
+		}
 		m.open(overlayNone)
 		return m.perform(actions[choice.index].id)
 	case overlayHistory:
@@ -1367,9 +1380,7 @@ func (m *model) perform(command action) tea.Cmd {
 		m.detailOffset = 0
 		m.open(overlayHelp)
 	case actionQuit:
-		m.quitting = true
-		m.closePreview()
-		return tea.Quit
+		return requestTabAction(tabQuit)
 	}
 	return nil
 }

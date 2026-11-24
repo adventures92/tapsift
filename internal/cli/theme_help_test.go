@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/adventures92/tapsift/internal/brand"
 	"github.com/adventures92/tapsift/internal/themes"
 )
 
@@ -20,5 +21,8 @@ func TestHelpListsEveryRegisteredTheme(t *testing.T) {
 	}
 	if diagnostics.Len() != 0 {
 		t.Fatal("help emitted a diagnostic")
+	}
+	if !strings.HasPrefix(out.String(), brand.Banner()) {
+		t.Fatalf("help does not open with the logo banner:\n%s", out.String())
 	}
 }

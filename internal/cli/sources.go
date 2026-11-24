@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"syscall"
 
 	"github.com/adventures92/tapsift/internal/adb"
 	"github.com/adventures92/tapsift/internal/history"
@@ -54,6 +55,9 @@ func selectedClient(ctx context.Context, client adb.Client, serial string) (adb.
 	if selected.TransportID != "" {
 		return client.WithTransportID(selected.TransportID)
 	}
+	if strings.HasPrefix(serial, "emulator-") {
+		return adb.Client{}, errors.New("emulator selection requires an ADB transport ID")
+	}
 	return client, nil
 }
 
@@ -84,7 +88,10 @@ func openSource(ctx, operationCtx context.Context, client adb.Client, options so
 	case options.file != "":
 		source.metadata = history.Metadata{Source: "file", Scope: "offline_unscoped", Input: options.file}
 		if options.file != "-" {
-			f, err := os.Open(options.file)
+			if err := ctx.Err(); err != nil {
+				return source, err
+			}
+			f, err := openLogFile(options.file)
 			if err != nil {
 				return source, err
 			}
@@ -141,6 +148,33 @@ func openSource(ctx, operationCtx context.Context, client adb.Client, options so
 		source.read = func(emit func(logcat.Event) error) error { return client.Dump(operationCtx, options.device, uid, emit) }
 	}
 	return source, nil
+}
+
+func openLogFile(path string) (*os.File, error) {
+	invalidType := errors.New("--file requires a regular log file or - for stdin")
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, invalidType
+	}
+	// The path can change after Stat. A nonblocking open keeps a replacement
+	// FIFO from waiting for a writer. Check the actual descriptor before reading.
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err = file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, invalidType
+	}
+	return file, nil
 }
 
 func openSimulatorSource(ctx context.Context, options sourceOptions) (snapshotSource, error) {

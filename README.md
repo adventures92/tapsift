@@ -1,5 +1,18 @@
 # TapSift
 
+```text
+╔═══════════════════════════════════╗
+║ Mobile logs, sifted.              ║▒▒
+║                                   ║▒▒
+║    ▀█▀ █▀█ █▀█ █▀▀ ▀█▀ █▀▀ ▀█▀    ║▒▒
+║     █  █▀█ █▀▀ ▀▀█  █  █▀   █     ║▒▒
+║     ▀  ▀ ▀ ▀   ▀▀▀ ▀▀▀ ▀    ▀     ║▒▒
+║ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ▄ ║▒▒
+║ ██████████████████████████ 100%   ║▒▒
+╚═══════════════════════════════════╝▒▒
+  ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒
+```
+
 Press `m` for the opt-in Android Mirror, `,` for Settings, and `x` for App Actions. Try synthetic pixel video with `./bin/tapsift --demo --mirror-renderer kitty`. Native Warp performance and real app actions are not verified. [Preview usage and limits](docs/screen-preview.md) · [App Actions](docs/app-actions.md)
 
 **Mobile app logs, focused in your terminal.**
@@ -10,14 +23,15 @@ TapSift is a local CLI/TUI for Android Logcat and iOS Simulator unified logs. It
 
 Run the commands below from `tool-box-space/tapsift/`. Planning and research live outside the source tree.
 
-**Status: local prototype.** Device lifecycle controls, Android capture, iOS Simulator capture/dumps and opt-in saved sessions are implemented. macOS and Linux are the first release targets; Simulator requires macOS and Xcode. Tests use fixtures; actual Simulator capture, runtime/device compatibility and sustained-load performance are **not verified**. Windows, physical iPhone capture, cursors, MCP and mobile SDKs are not implemented. Name/registry/domain/trademark availability is not verified.
+**Status.** The first release, `v0.1.0`, is in preparation. Release archives and package-manager installs are not published. Android Logcat and offline workflows are the first release focus. iOS Simulator capture and Android screen mirroring are experimental. The target archives cover macOS and Linux on amd64 and arm64. See the [installation and verification notes](docs/installation.md) and [unreleased changes](CHANGELOG.md).
 
 ## Try it
 
-Requires Go 1.26+ to build. Live capture additionally requires Android SDK Platform Tools (`adb` on `PATH`) and an authorized device. Offline mode needs neither ADB nor Android Studio. [Install Platform Tools](https://developer.android.com/tools/releases/platform-tools)
+Build from this checkout with Go 1.26 or later. The embedded demo needs no Android or Xcode tools. Live Android needs `adb` and an authorized device. [Platform prerequisites](docs/installation.md#platform-prerequisites)
 
 ```sh
-go build -trimpath -o bin/tapsift ./cmd/tapsift
+make build
+./bin/tapsift version --json
 ./bin/tapsift --demo
 ```
 
@@ -78,9 +92,11 @@ The top app bar keeps TapSift’s branding beside the session tabs. Click the br
 
 The workspace supports up to four session tabs. Each tab has its own source, filters, scroll position and recording. New live tabs open Devices. When started with a file or saved session, new tabs reopen that input. Captures and active recordings continue in background tabs. Only the visible tab runs Mirror. Tab changes wait for an app action or active save operation. Closing the last tab exits TapSift. The bracket shortcuts switch tabs from the log view and remain available as text in editors.
 
+Quitting with `q`, `Ctrl+C`, Commands → Quit, or the last tab’s `Ctrl+W` always asks for confirmation, including empty workspaces and completed offline sessions. OS interrupts (`SIGINT`) use the same dialog. **Keep running** is selected by default; `Enter` keeps the session open, `Tab` selects Exit, and `Esc` or another `Ctrl+C` cancels. Capture and recording continue in background tabs until you confirm. Closing a device/app tab among several tabs also asks for confirmation, even after capture stops or disconnects. `SIGTERM`, forced process termination and closing the terminal itself do not ask for confirmation.
+
 Applied severity, tag, text and regex appear above a divider and the log column headings. Drafts have a separate label. Use `Ctrl+K` → **Inspect applied filters** for the full values or **Clear log filters** to reset them. Settings has **Layout**, **Mirror**, **Logs**, **Files** and **Appearance** categories. Layout remembers the Mirror side and keeps Context left where space allows. Mirror takes at most 30% of terminal width and 50 columns. Mirror quality, log colors and save dialog mode are session settings. Log colors default to highlighting error rows.
 
-The centered startup screen lasts up to 900 ms while the source initializes. The first keystroke dismisses it and still works as a shortcut. Use `--no-animation` or `TAPSIFT_REDUCED_MOTION=1` to skip it. GitHub Dark is the default palette. Choose from 14 built-in palettes, including GitHub Light, Dracula, Catppuccin, Nord, Tokyo Night, Solarized and Gruvbox, under **Appearance**. Terminal ANSI and exported `.itermcolors` imports remain available. The palette applies to the workspace for this run. [Themes and iTerm import](docs/themes.md)
+At launch, the logo plays on its own screen for about 2.4 seconds: log pieces fall into place to spell TapSift while noise drains through a sieve. Logs load in the background, and the workspace appears when the logo ends. New session tabs open without it. The first keystroke dismisses it and still works as a shortcut. Use `--no-animation` or `TAPSIFT_REDUCED_MOTION=1` to skip it. GitHub Dark is the default palette. Choose from 14 built-in palettes, including GitHub Light, Dracula, Catppuccin, Nord, Tokyo Night, Solarized and Gruvbox, under **Appearance**. Terminal ANSI and exported `.itermcolors` imports remain available. The palette applies to the workspace for this run. [Themes and iTerm import](docs/themes.md)
 
 Use `v` to stop or restart Mirror motion and `p` to retry video or refresh a text snapshot. Pixel video requires FFmpeg, a Kitty-compatible terminal and an 80×21 or larger window. Sharp defaults to a 720×1280 portrait or 1280×720 landscape bound. Economy fits within 480×854. Set it in **Settings** → **Mirror** or with `--mirror-quality economy`. Both target 12 fps and preserve the frame aspect. Healthy recording segments renew automatically. Open **Inspect mirror status and failure reason** in `Ctrl+K` to see why a stream paused or stopped. [Mirror requirements and limits](docs/screen-preview.md)
 
@@ -137,7 +153,7 @@ adb -s emulator-5554 logcat -d -v threadtime | ./bin/tapsift query --file -
 ./bin/tapsift query --file capture.log
 ```
 
-`logs` and `query` read finite snapshots (current Android buffers or the last five minutes of persisted Simulator unified logs). Use the TUI for live capture. TUI `--file` accepts a regular threadtime log file. Use a CLI snapshot command to read `--file -` from stdin. Source errors return a nonzero exit code and diagnostics on stderr. Live-source snapshot operations have a 30-second deadline. Cancelled stdin closes the input stream so an idle pipe can terminate.
+`logs` and `query` read finite snapshots (current Android buffers or the last five minutes of persisted Simulator unified logs). Use the TUI for live capture. `--file PATH` accepts a regular threadtime log file in both interfaces; directories and named-pipe paths are rejected promptly. Use a CLI snapshot command to read `--file -` from stdin. Source errors return a nonzero exit code and diagnostics on stderr. Live-source snapshot operations have a 30-second deadline. Cancelled stdin closes the input stream so an idle pipe can terminate.
 
 CLI filters run **before** retention: at most 2,000 matching records and 16 MiB of logical text are retained. The default record output returns the latest 100 records within 16 KiB. Summaries cover the retained matches, with at most 10 tags and 10 error groups, using bounded message previews. Counts identify records read, matched, retained, evicted, unparsed, truncated and omitted. A small budget can omit an entire large record. This is deterministic data reduction; token savings have not been benchmarked.
 
@@ -149,7 +165,7 @@ Each TUI tab retains up to 10,000 records under the same 16 MiB logical-text bud
 
 - App selection captures the package's UID for the current Android user. It survives ordinary app process restarts and includes same-UID subprocesses. Legacy shared-UID apps can contribute logs; isolated processes and system crash reporters can have other UIDs.
 - An unresolved UID or unsupported device filter fails explicitly. All-device snapshots require `--all`; an app-scoped capture never silently widens.
-- Package lookup/capture use the selected ADB transport where available. Unidentified emulator aliases are not automatically restored. CLI emulator snapshots require explicit `--app` or `--all`. Transport IDs belong to the current ADB server; refresh/reconnect after a server restart. Real server restart behavior is not verified.
+- Package lookup/capture use the selected ADB transport where available. Emulator selection requires a usable transport ID, including manually selected serial aliases, so a reused serial cannot silently change capture scope. Unidentified emulator aliases are not automatically restored. CLI emulator snapshots also require explicit `--app` or `--all`. Transport IDs belong to the current ADB server; refresh/reconnect after a server restart. Real server restart behavior is not verified.
 - A severity filter changes what you see. It cannot recover logs removed at build time or suppressed by the app or OS. [Android logging filters](https://developer.android.com/tools/logcat)
 - A snapshot contains what is available in Android's current default log buffers. Retention, disconnects and producer-side loss mean it is not a complete history. `R` rediscovers the original target and re-resolves the current app UID, refusing replacement targets. Automatic reconnect and detailed gap markers remain planned.
 - A physical line over 64 KiB fails capture. Joined continuation records are capped at 64 KiB and marked truncated. Use `--level all` to include unparsed records in CLI results.
@@ -169,7 +185,9 @@ go test -race ./...
 go vet ./...
 ```
 
-Tests use fixtures and a fake ADB executable. They do not authorize devices, start the real ADB daemon or require an emulator. Device and platform acceptance tests remain separate from unit checks. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Run `make qa` for the Go race suite, vet, build and synthetic acceptance. Acceptance requires Python 3 and writes a Markdown/JSON report outside the repository. [Automated acceptance](docs/testing.md#automated-acceptance)
+
+Tests use fixtures and fake platform tools. Device and platform acceptance tests remain separate from unit checks. See [CONTRIBUTING.md](CONTRIBUTING.md) and the [local release procedure](docs/releasing.md).
 
 ## License
 

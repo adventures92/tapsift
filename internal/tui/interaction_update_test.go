@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/adventures92/tapsift/internal/adb"
+	"github.com/adventures92/tapsift/internal/brand"
 	"github.com/adventures92/tapsift/internal/logcat"
 	"github.com/adventures92/tapsift/internal/simulator"
 	"github.com/charmbracelet/x/ansi"
@@ -179,16 +180,57 @@ func TestInteractionUpdateStartupRendersWhileDemoCaptureRuns(t *testing.T) {
 	}
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "T A P S I F T") || !strings.Contains(view, "Any key continues") {
-		t.Fatal("startup did not render centered branding and dismissal guidance")
+	if !strings.Contains(view, "Sifting logs") || !strings.Contains(view, "╔═══") || !strings.Contains(view, "Any key continues") {
+		t.Fatal("startup did not render the logo dialog and dismissal guidance")
 	}
+	rows := strings.Split(view, "\n")
+	if strings.TrimSpace(rows[0]) != "" || strings.TrimSpace(rows[len(rows)-1]) != "" {
+		t.Fatalf("the workspace showed around the startup logo:\n%s", view)
+	}
+	m.startup.frame = brand.Frames
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, brand.Wordmark[0]) || !strings.Contains(view, brand.Tagline) {
+		t.Fatalf("final startup frame lacks the landed wordmark:\n%s", view)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 34, Height: 12})
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, brand.Wordmark[0]) || strings.Contains(view, "╔═══") {
+		t.Fatalf("a small window should get the static wordmark:\n%s", view)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.startup.frame = 0
 	finishDemoCapture(t, m)
 	if !m.startup.active {
 		t.Fatal("startup animation consumed or blocked the demo capture")
 	}
 	m.key(tea.KeyPressMsg{Code: 'a', Text: "a"})
-	if m.startup.active || m.viewOverlay != overlayApps || strings.Contains(ansi.Strip(m.View().Content), "T A P S I F T") {
+	if m.startup.active || m.viewOverlay != overlayApps || strings.Contains(ansi.Strip(m.View().Content), "Any key continues") {
 		t.Fatal("first shortcut did not dismiss startup and open the app picker")
+	}
+	if rows := strings.Split(ansi.Strip(m.View().Content), "\n"); strings.TrimSpace(rows[len(rows)-1]) == "" {
+		t.Fatal("the workspace did not render after startup ended")
+	}
+}
+
+func TestStartupHidesTheTabBarAndPlaysOnlyAtLaunch(t *testing.T) {
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("TAPSIFT_REDUCED_MOTION", "")
+	w := newTabWorkspace(t.Context(), Options{Demo: true, HistoryDir: filepath.Join(t.TempDir(), "history")})
+	t.Cleanup(func() { _ = w.Close() })
+	w.Init()
+	w.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	if !w.current().model.startup.active {
+		t.Fatal("startup did not begin at launch")
+	}
+	view := ansi.Strip(w.View().Content)
+	if strings.Contains(view, "TapSift ▾") || !strings.Contains(view, "Sifting logs") {
+		t.Fatalf("the tab bar showed during the startup logo:\n%s", view)
+	}
+	w.current().model.startup.active = false
+	if !strings.Contains(ansi.Strip(w.View().Content), "TapSift ▾") {
+		t.Fatal("the tab bar did not return after startup")
+	}
+	w.Update(tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+	if len(w.tabs) != 2 || w.current().model.startup.active {
+		t.Fatalf("a new tab should open without the startup logo (tabs=%d)", len(w.tabs))
 	}
 }
 

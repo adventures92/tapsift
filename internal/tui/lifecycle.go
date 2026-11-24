@@ -63,8 +63,8 @@ func (m *model) chooseTarget(target devices.Target) tea.Cmd {
 		return nil
 	}
 	if target.Serial != "" && connectedState(target.State) {
-		if strings.HasPrefix(target.ID, "avd:") && target.TransportID == "" {
-			m.problem = "Refresh targets: this AVD has no verified ADB transport."
+		if (strings.HasPrefix(target.ID, "avd:") || strings.HasPrefix(target.Serial, "emulator-")) && target.TransportID == "" {
+			m.problem = "Refresh targets: this emulator has no verified ADB transport."
 			return nil
 		}
 		if target.TransportID != "" {

@@ -5,6 +5,7 @@
 *.test
 coverage.out
 .DS_Store
+__pycache__/
 
 # Default interactive exports may contain private device logs.
 /tapsift-*.log

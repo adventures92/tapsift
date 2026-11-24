@@ -16,7 +16,7 @@ import (
 
 func demoPreviewModel(t *testing.T) *model {
 	t.Helper()
-	m := newModel(context.Background(), Options{Demo: true, DemoLog: []byte("2026-11-18 12:00:00.001 8102 8124 I Network: synthetic log\n")})
+	m := newModel(context.Background(), Options{Demo: true, NoAnimation: true, DemoLog: []byte("2026-11-18 12:00:00.001 8102 8124 I Network: synthetic log\n")})
 	m.options.HistoryDir = filepath.Join(t.TempDir(), "history")
 	m.configPath = filepath.Join(t.TempDir(), "preferences.json")
 	m.Init()
@@ -76,7 +76,7 @@ func TestPreviewStopsOnDialogResizeSourceAndStreamEnd(t *testing.T) {
 			case "stream":
 				m.applyCapture(captured{generation: m.generation, done: true})
 			case "quit":
-				m.key(tea.KeyPressMsg{Code: 'q'})
+				finishPreviewFixtureQuit(t, m)
 			}
 			m.applyPreview(pending)
 			_, cmd = m.Update(previewTick{epoch})

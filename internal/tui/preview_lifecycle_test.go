@@ -99,7 +99,7 @@ func TestMirrorDoesNotResumeAfterStopSourceChangeOrQuit(t *testing.T) {
 		{"changed target", func(m *model) { m.activeTargetID += "-replacement" }},
 		{"changed serial", func(m *model) { m.device.Serial += "-replacement" }},
 		{"changed transport", func(m *model) { m.device.TransportID += "-replacement" }},
-		{"quit", func(m *model) { m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}) }},
+		{"quit", nil},
 		{"manual stop", func(*model) {}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -110,7 +110,11 @@ func TestMirrorDoesNotResumeAfterStopSourceChangeOrQuit(t *testing.T) {
 				m.Update(tea.KeyPressMsg{Code: 'v'})
 			}
 			m.Update(tea.KeyPressMsg{Code: '?'})
-			test.change(m)
+			if test.name == "quit" {
+				finishPreviewFixtureQuit(t, m)
+			} else {
+				test.change(m)
+			}
 			_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 			if cmd != nil || m.preview.resume.wanted || m.preview.automatic || m.preview.busy || m.preview.frame != nil || m.pixels.video != nil {
 				t.Fatal("inactive or invalidated capture restarted after the dialog")

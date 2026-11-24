@@ -50,6 +50,10 @@ func TestWorkspacePreservesBackgroundCaptureAndSeparateHistory(t *testing.T) {
 	}
 	firstID, secondID := first.model.recording.writer.Metadata().ID, second.model.recording.writer.Metadata().ID
 	w.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if w.exitPrompt == nil || first.model.ctx.Err() != nil || second.model.ctx.Err() != nil {
+		t.Fatal("quit did not ask before stopping active sessions")
+	}
+	w.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -211,6 +215,10 @@ func TestWorkspaceBlocksTabChangesDuringAppActionButAllowsQuit(t *testing.T) {
 		t.Fatal("workspace did not explain why tab changes were blocked")
 	}
 	w.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if w.exitPrompt == nil || ctx.Err() != nil || w.quitting {
+		t.Fatal("quit did not preserve the running action until confirmation")
+	}
+	w.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	if !w.quitting || ctx.Err() == nil || first.model.ctx.Err() == nil || active.model.ctx.Err() == nil {
 		t.Fatal("global quit did not cancel the running action and both sessions")
 	}
@@ -270,6 +278,7 @@ func TestWorkspaceOwnsMirrorImagesAcrossTabs(t *testing.T) {
 		t.Fatal("returning to a tab did not resume only its foreground Mirror")
 	}
 	w.Update(tea.KeyPressMsg{Code: 'w', Mod: tea.ModCtrl})
+	w.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	deletes := w.TerminalCleanup()
 	if !strings.Contains(deletes, mirror.KittyDelete(firstID)) || strings.Contains(deletes, mirror.KittyDelete(secondID)) {
 		t.Fatal("closing a tab did not isolate its terminal image deletion")

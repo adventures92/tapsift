@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,13 +49,32 @@ func TestUnknownEmulatorAliasCannotAutoRestoreOrReconnect(t *testing.T) {
 }
 
 func TestInvalidLiveHandoffPreservesReplay(t *testing.T) {
-	m := fixtureLiveModel()
-	m.replaying = true
-	m.source = "Saved session"
-	m.store.Add(logcat.Event{Message: "keep"})
-	cmd := m.chooseTarget(devices.Target{ID: "avd:missing-transport", Kind: devices.KindAndroidAVD, Serial: "emulator-5554", State: "device"})
-	if cmd != nil || !m.replaying || m.store.Len() != 1 || m.source != "Saved session" {
-		t.Fatal("invalid handoff discarded replay")
+	for _, id := range []string{"avd:missing-transport", "android:emulator-5554"} {
+		for _, direct := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/direct=%v", id, direct), func(t *testing.T) {
+				m := fixtureLiveModel()
+				m.replaying = true
+				m.source = "Saved session"
+				m.options.Session = "saved-id"
+				m.activeTargetID = "android:original"
+				m.config.SelectedTarget = m.activeTargetID
+				m.store.Add(logcat.Event{Message: "keep"})
+				generation := m.generation
+				target := devices.Target{ID: id, Kind: devices.KindAndroidAVD, Serial: "emulator-5554", State: "device"}
+				var cmd tea.Cmd
+				if direct {
+					cmd = m.selectDeviceWithID(adb.Device{Serial: target.Serial, State: target.State}, id, false)
+				} else {
+					cmd = m.chooseTarget(target)
+				}
+				if cmd != nil || !m.replaying || m.store.Len() != 1 || m.source != "Saved session" || m.options.Session != "saved-id" || m.generation != generation || m.activeTargetID != "android:original" || m.config.SelectedTarget != "android:original" {
+					t.Fatal("unverified emulator handoff changed replay or capture identity")
+				}
+				if !strings.Contains(m.problem, "transport") {
+					t.Fatalf("missing actionable transport error: %q", m.problem)
+				}
+			})
+		}
 	}
 }
 

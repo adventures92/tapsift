@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [develop]
+  push:
+    branches: [develop]
+  workflow_call:
+    inputs:
+      revision:
+        description: Validated commit to test
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Go ${{ matrix.go }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        go: ['1.26.x', stable]
+    env:
+      GOTOOLCHAIN: local
+      TERM: xterm-256color
+      COLORTERM: truecolor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.go }}
+      - run: go mod verify
+      - run: make test check build
+      - run: ./bin/tapsift query --demo --format json > /dev/null
+      - name: Run synthetic acceptance
+        if: matrix.go == 'stable'
+        run: |
+          python3 -m unittest discover -s scripts -p 'test_acceptance.py'
+          python3 scripts/acceptance.py --report-dir "$RUNNER_TEMP/tapsift-acceptance"
+      - name: Keep synthetic acceptance reports
+        if: always() && matrix.go == 'stable'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: acceptance-${{ matrix.os }}
+          path: ${{ runner.temp }}/tapsift-acceptance/acceptance.*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check tracked files after the build
+        run: git diff --exit-code HEAD --
+
+  snapshot:
+    name: Check release archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.3
+          install-only: true
+      - run: make release-snapshot

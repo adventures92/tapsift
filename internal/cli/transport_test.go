@@ -88,3 +88,60 @@ esac
 		t.Fatalf("failed capture history %s %v", b, err)
 	}
 }
+
+func TestUnpinnedEmulatorRejectedBeforePackageLookupOrCapture(t *testing.T) {
+	dir := t.TempDir()
+	tool, trace := filepath.Join(dir, "fake-adb"), filepath.Join(dir, "trace")
+	t.Setenv("TAPSIFT_UNPINNED_TRACE", trace)
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$TAPSIFT_UNPINNED_TRACE"
+case "$*" in
+"devices -l")
+	printf 'List of devices attached\n%s device model:Pixel%s\n' "$TAPSIFT_UNPINNED_SERIAL" "$TAPSIFT_UNPINNED_ID"
+	;;
+"-s PHONE shell pm list packages -U --user current")
+	printf 'package:com.example.app uid:10100\n'
+	;;
+"-s PHONE logcat -v threadtime -v year -d --uid=10100 *:V")
+	printf '2026-11-18 12:04:11.001 8102 8120 I Tag: physical\n'
+	;;
+*) exit 42;;
+esac
+`
+	if err := os.WriteFile(tool, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name, id, want string
+		args           []string
+	}{
+		{"app scope", "", "requires an ADB transport ID", []string{"query", "--app", "com.example.app"}},
+		{"all scope", "", "requires an ADB transport ID", []string{"query", "--all"}},
+		{"app listing", "", "requires an ADB transport ID", []string{"apps"}},
+		{"invalid transport", " transport_id:0", "invalid or duplicate transport ID", []string{"query", "--all"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := os.WriteFile(trace, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TAPSIFT_UNPINNED_SERIAL", "emulator-5554")
+			t.Setenv("TAPSIFT_UNPINNED_ID", test.id)
+			args := append(test.args, "--device", "emulator-5554", "--adb", tool)
+			if output, err := invoke(t, args...); err == nil || !strings.Contains(err.Error(), test.want) || len(output) != 0 {
+				t.Fatalf("unpinned emulator returned %q, %v", output, err)
+			}
+			if got, err := os.ReadFile(trace); err != nil || string(got) != "devices -l\n" {
+				t.Fatalf("unpinned emulator ran a command after discovery: %q, %v", got, err)
+			}
+		})
+	}
+	t.Run("physical fallback", func(t *testing.T) {
+		t.Setenv("TAPSIFT_UNPINNED_SERIAL", "PHONE")
+		t.Setenv("TAPSIFT_UNPINNED_ID", "")
+		out, err := invoke(t, "query", "--device", "PHONE", "--app", "com.example.app", "--adb", tool)
+		var snapshot response
+		if err != nil || json.Unmarshal(out, &snapshot) != nil || snapshot.Read != 1 || snapshot.Scope != "app_uid" {
+			t.Fatalf("physical serial fallback returned %q, %v", out, err)
+		}
+	})
+}

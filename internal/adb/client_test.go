@@ -6,12 +6,52 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/adventures92/tapsift/internal/logcat"
 )
+
+func TestInventoryLimitRejectsPartialLists(t *testing.T) {
+	t.Setenv("TAPSIFT_TEST_BLOCKS", strconv.Itoa(maxInventoryBytes/(64<<10)))
+	client := fakeADB(t, `
+case "$*" in
+  'devices -l') printf 'List of devices attached\nusb-1 device\n' ;;
+  '-s usb-1 shell pm list packages -U --user current') printf 'package:com.example.app uid:10100\n' ;;
+  '-s usb-1 shell ps -A -o UID,PID,S') printf 'UID PID S\n10100 2 R\n' ;;
+  *) exit 1 ;;
+esac
+printf 'private-fixture-diagnostic\n' >&2
+dd if=/dev/zero bs=65536 count="$TAPSIFT_TEST_BLOCKS" 2>/dev/null
+exec sleep 10
+`)
+	check := func(operation string, count int, err error) {
+		t.Helper()
+		if count != 0 || !errors.Is(err, errInventoryLimit) ||
+			!strings.Contains(err.Error(), operation) || strings.Contains(err.Error(), "private-fixture") {
+			t.Fatalf("%s returned %d entries with error %v", operation, count, err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	devices, err := client.Devices(ctx)
+	check("list devices", len(devices), err)
+	packages, err := client.Packages(ctx, "usb-1")
+	check("list packages", len(packages), err)
+	uids, err := client.RunningUIDs(ctx, "usb-1")
+	check("list running processes", len(uids), err)
+}
+
+func TestInventoryAcceptsExactByteLimit(t *testing.T) {
+	t.Setenv("TAPSIFT_TEST_BLOCKS", strconv.Itoa(maxInventoryBytes/(64<<10)))
+	client := fakeADB(t, `exec dd if=/dev/zero bs=65536 count="$TAPSIFT_TEST_BLOCKS" 2>/dev/null`)
+	data, err := client.output(t.Context(), "list devices", "devices", "-l")
+	if err != nil || len(data) != maxInventoryBytes {
+		t.Fatalf("at-limit inventory returned %d bytes with error %v", len(data), err)
+	}
+}
 
 func TestDevicesRetainUnavailableStates(t *testing.T) {
 	client := fakeADB(t, `
