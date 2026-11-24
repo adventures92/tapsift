@@ -2,6 +2,19 @@
 
 The first release, `v0.1.0`, is in preparation. Build from the source checkout today. Archive installation is documented for when the assets are published. Homebrew packaging is planned after published archives can be verified.
 
+## Planned distribution
+
+The source and primary release downloads will live at `adventures92/tapsift` on GitHub. After the verified release is public, a maintainer-owned `adventures92/homebrew-tap` will provide the macOS and Linux installation command below. **These channels are not published yet.**
+
+```sh
+# Available only after the release and tap are published.
+brew install adventures92/tap/tapsift
+brew upgrade adventures92/tap/tapsift
+brew uninstall tapsift
+```
+
+The tap formula selects the matching versioned binary archive and pins its SHA-256. ADB and FFmpeg remain separate workflow prerequisites; offline inspection does not require them. Developers with Go can use `go install github.com/adventures92/tapsift/cmd/tapsift@v0.1.0` once that public tag exists.
+
 ## Build from source
 
 Install Go 1.26 or later. From the TapSift checkout, run:

@@ -26,6 +26,20 @@ The workflow is configured for `adventures92/tapsift`, matching the Go module. T
 
 ## Release review
 
+The approved public owner is `adventures92`. Enable GitHub private vulnerability reporting as part of making the repository public, before publishing the first release, and verify the private reporting link in [SECURITY.md](../SECURITY.md). The GitHub app is installed for the personal account; verify access to the exact repositories rather than relying on the connector profile's login.
+
 Review the source revision, version and archive inventory first. Record which platforms compiled and which archives passed a smoke test on the named native host. A cross-build does not verify the Linux terminal, the ADB workflow, or Simulator behavior. Keep [platform acceptance](testing.md#platform-acceptance) separate from artifact verification.
 
 Before a publish decision, confirm the public repository and project name, establish a private security-reporting contact, finish native acceptance for the support claims, move the reviewed changelog entries under the exact release version, and review the verification results. Signing, notarization and Homebrew distribution are not configured. The CI definitions require a successful hosted run before they count as release evidence. A reviewed local snapshot is the input for a later release decision. Tagging, pushing and publication require explicit authorization.
+
+## Homebrew tap
+
+The installation destination is `adventures92/homebrew-tap`, with `Formula/tapsift.rb`. Prepare the formula from the same stable archives that passed verification:
+
+```sh
+make release-homebrew
+```
+
+This re-verifies the complete archive matrix and creates `dist/Formula/tapsift.rb` exclusively. It refuses local snapshots and an existing formula, uses fixed GitHub release URLs and all four archive SHA-256 values, and does not push anything. Review the generated formula and run its install, `brew test` and uninstall on each claimed native host. Publish it to the tap only after its exact matching GitHub release is public; a draft release's URLs are not a public download channel. Keep the first tap update manual and reviewed. The built-in GoReleaser draft workflow includes the reviewed formula as a release asset for the tap handoff.
+
+The documentation website is prepared as the separate `tapsift-website` workspace project. Its proposed public home is GitHub Pages under `adventures92/tapsift-website`, with a custom domain optional later. Verify installation links before changing the site from preparation status to an available release. npm, Homebrew/core, apt/RPM and Windows packaging are later distribution decisions, not first-release requirements.

@@ -1,0 +1,60 @@
+name: Bug report
+description: Report a reproducible problem with TapSift.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use synthetic or redacted examples. Do not include credentials, customer logs, device identifiers or production request bodies. Report vulnerabilities privately using SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: TapSift version and installation method
+      description: Include the version or source revision, and whether this is a source build or packaged install.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Host OS and CPU, terminal and version, window size for UI issues, and relevant Android/Xcode/ADB/FFmpeg versions. Omit device identifiers.
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: Capture or input source
+      options:
+        - Synthetic demo or fixture
+        - Android physical device
+        - Android emulator
+        - iOS Simulator
+        - Offline log file or saved history
+        - No source selected or installation problem
+        - Multiple sources or another workflow
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include commands or keyboard steps, the selected workflow, and a minimal synthetic example where possible.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the exact error and whether capture, recording or mirroring stopped. Review any attachments for sensitive content first.
+    validations:
+      required: true
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context
+      description: Mention a workaround or the last version that worked, if known.

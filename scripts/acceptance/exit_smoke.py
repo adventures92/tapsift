@@ -122,6 +122,7 @@ esac
                 proc.wait(timeout=5)
                 os.close(master)
     results.extend(exercise_cli_interrupts(binary))
+    results.extend(exercise_stdin_interrupts(binary))
     return results
 
 
@@ -165,6 +166,50 @@ esac
                 if proc.poll() is None:
                     proc.kill()
                 proc.communicate(timeout=5)
+    return results
+
+
+def exercise_stdin_interrupts(binary):
+    results = []
+    for termination in (signal.SIGINT, signal.SIGTERM):
+        for prefix in (False, True):
+            with tempfile.TemporaryDirectory(prefix="tapsift-stdin-interrupt-") as directory:
+                root = Path(directory)
+                history = root / "history"
+                proc = subprocess.Popen([binary, "query", "--file", "-", "--save", "--history-dir", str(history)],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=root)
+                try:
+                    if prefix:
+                        proc.stdin.write(b"2026-11-24 12:00:00.000 101 102 I Synthetic: STDIN_FIXTURE\n" * 65)
+                        proc.stdin.flush()
+                    until = time.monotonic() + 5
+                    ready = False
+                    while time.monotonic() < until and proc.poll() is None:
+                        manifests = [path for path in history.glob("**/manifest.json") if not path.parent.name.startswith(".")]
+                        if manifests:
+                            metadata = json.loads(manifests[0].read_text())
+                            ready = not prefix or metadata["records_saved"] >= 64
+                            if ready:
+                                break
+                        time.sleep(0.01)
+                    assert ready, "stdin did not reach the blocked-read fixture"
+                    proc.send_signal(termination)
+                    proc.wait(timeout=5)  # stdin deliberately stays open.
+                    stdout, stderr = proc.communicate(timeout=5)
+                    saved = json.loads(manifests[0].read_text())
+                    assert proc.returncode == 1 and b"context canceled" in stderr and not stdout, "stdin ignored cancellation"
+                    assert saved["status"] == "interrupted", "stdin history was not finalized as interrupted"
+                    assert (64 <= saved["records_saved"] <= 65) if prefix else saved["records_saved"] == 0, "stdin cancellation lost the accepted prefix"
+                    replay = subprocess.run([binary, "query", "--session", saved["id"], "--history-dir", str(history),
+                                             "--summary=false"], capture_output=True, cwd=root, timeout=5)
+                    assert replay.returncode == 0, "interrupted stdin history did not reopen"
+                    assert len(json.loads(replay.stdout).get("events", [])) == saved["records_saved"], "stdin history replay lost evidence"
+                    results.append({"source": f"stdin-{'prefix' if prefix else 'idle'}-{termination.name}", "status": "passed",
+                                    "cancellation": "open OS pipe interrupted; accepted history preserved"})
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.communicate(timeout=5)
     return results
 
 

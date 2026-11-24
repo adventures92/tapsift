@@ -27,7 +27,7 @@ import (
 
 func main() {
 	if len(os.Args) != 3 {
-		fail(errors.New("usage: releasecheck notices DEST | verify DIST"))
+		fail(errors.New("usage: releasecheck notices DEST | verify DIST | homebrew DIST"))
 	}
 	var err error
 	switch os.Args[1] {
@@ -35,8 +35,10 @@ func main() {
 		err = notices(os.Args[2])
 	case "verify":
 		err = verify(os.Args[2])
+	case "homebrew":
+		err = homebrew(os.Args[2])
 	default:
-		err = errors.New("expected notices or verify")
+		err = errors.New("expected notices, verify or homebrew")
 	}
 	if err != nil {
 		fail(err)
@@ -208,7 +210,7 @@ func allowed(name string) bool {
 		return false
 	}
 	switch name {
-	case "tapsift", "LICENSE", "README.md", "CHANGELOG.md":
+	case "tapsift", "LICENSE", "README.md", "CHANGELOG.md", "SECURITY.md":
 		return true
 	}
 	return name == "licenses/THIRD_PARTY_NOTICES.txt" || (path.Dir(name) == "docs" && strings.HasSuffix(name, ".md"))

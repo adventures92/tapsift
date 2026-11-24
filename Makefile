@@ -2,7 +2,7 @@ GO ?= go
 GORELEASER ?= goreleaser
 PYTHON ?= python3
 
-.PHONY: build test check demo acceptance qa release-check release-notices release-snapshot release-verify
+.PHONY: build test check demo acceptance qa release-check release-notices release-snapshot release-verify release-homebrew
 
 build:
 	mkdir -p bin
@@ -37,3 +37,6 @@ release-snapshot: release-check release-notices
 
 release-verify:
 	$(GO) run ./tools/releasecheck verify dist
+
+release-homebrew:
+	$(GO) run ./tools/releasecheck homebrew dist

@@ -24,6 +24,8 @@ import (
 	"github.com/adventures92/tapsift/internal/simulator"
 	"github.com/adventures92/tapsift/internal/themes"
 	"github.com/adventures92/tapsift/internal/tui"
+	"github.com/charmbracelet/x/term"
+	"github.com/muesli/cancelreader"
 )
 
 var help = `TapSift — Android Logcat and iOS Simulator unified logs.
@@ -597,6 +599,18 @@ func bufferMarker(buffer string) string {
 }
 
 func readInput(ctx context.Context, r io.Reader, emit func(logcat.Event) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if file, ok := r.(*os.File); ok {
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if info.Mode()&(os.ModeNamedPipe|os.ModeSocket) != 0 || term.IsTerminal(file.Fd()) {
+			return readCancelableFile(ctx, file, emit)
+		}
+	}
 	if closer, ok := r.(io.ReadCloser); ok {
 		stop := context.AfterFunc(ctx, func() { _ = closer.Close() })
 		defer stop()
@@ -606,6 +620,29 @@ func readInput(ctx context.Context, r io.Reader, emit func(logcat.Event) error) 
 		return ctx.Err()
 	}
 	return err
+}
+
+func readCancelableFile(ctx context.Context, file *os.File, emit func(logcat.Event) error) (result error) {
+	reader, err := cancelreader.NewReader(file)
+	if err != nil {
+		return fmt.Errorf("prepare cancelable input: %w", err)
+	}
+	finished := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		reader.Cancel()
+		close(finished)
+	})
+	defer func() {
+		if !stop() {
+			<-finished
+		}
+		result = errors.Join(result, reader.Close())
+	}()
+	result = logcat.Read(reader, emit)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return result
 }
 
 func encodeEvent(e logcat.Event, format string) ([]byte, error) {

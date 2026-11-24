@@ -7,5 +7,6 @@
 - Use experimental iOS Simulator unified log capture and opt-in, view-only Android screen mirroring.
 - Inspect the CLI build with `tapsift version` or `tapsift version --json`. Prepare local macOS and Linux archives with SHA-256 checksums and dependency notices.
 - Reject named-pipe file paths promptly while keeping explicit stdin piping available.
+- Cancel an open stdin pipe promptly on interrupts, preserving accepted records in interrupted session history.
 - Require a verified emulator transport before app lookup or capture, and reject oversized ADB discovery responses without presenting partial results.
 - Confirm before exiting or closing a running session, including background capture and pending saves. Keep running is the default.

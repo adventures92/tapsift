@@ -1,6 +1,12 @@
 # Contributing
 
-TapSift is an early prototype. Keep contributions scoped, reproducible and supported by evidence.
+TapSift's first public release is in preparation. Keep contributions scoped, reproducible and supported by evidence.
+
+## Before starting
+
+Open a bug report with a synthetic reproduction, or a feature request describing the developer workflow and expected result. Discuss substantial changes before implementing them. Report vulnerabilities privately through the route in [SECURITY.md](SECURITY.md), rather than a public issue.
+
+Create a focused branch from `develop` and target `develop` in your pull request. Product code and usage documentation belong in this repository; planning scratch, generated captures and release artifacts do not. The documentation website is maintained separately.
 
 ## Local checks
 
@@ -23,5 +29,7 @@ Use synthetic logs in tests and issue reports. Never include real tokens, custom
 ## Pull requests
 
 Explain the problem, behavior after the change and checks run. For TUI changes include terminal dimensions and keyboard steps. For capture changes identify host OS, platform/runtime and tool versions, and whether the result came from a fixture, Android emulator/device or iOS Simulator. See the [testing guide](docs/testing.md) for interaction and platform acceptance.
+
+Mark checks you could not run as **not verified**. Passing synthetic tests or compiling for another OS is separate from validating the native device, terminal and Save-panel workflows. Maintainers review the diff and checks before merging; release tagging and publication follow the separate [release procedure](docs/releasing.md).
 
 Changes are contributed under Apache-2.0. Release packaging and publication are separate from local implementation.

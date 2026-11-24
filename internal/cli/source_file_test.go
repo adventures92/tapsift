@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/adventures92/tapsift/internal/logcat"
 )
 
 func TestSnapshotPathRejectsNonregularFilesPromptly(t *testing.T) {
@@ -83,5 +85,33 @@ func TestSnapshotStdinStillReadsFromPipe(t *testing.T) {
 	if err := Run(t.Context(), []string{"query", "--file", "-"}, reader, &out, &bytes.Buffer{}, nil); err != nil ||
 		!strings.Contains(out.String(), `"records_read":3`) {
 		t.Fatalf("piped stdin returned %q, %v", out.String(), err)
+	}
+}
+
+func TestBlockingOSPipeCancellationKeepsCallerDescriptorOpen(t *testing.T) {
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
+	_ = reader.Fd() // Model the blocking descriptor inherited as os.Stdin.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- readInput(ctx, reader, func(event logcat.Event) error { return nil }) }()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("blocking pipe returned %v", err)
+		}
+	case <-time.After(time.Second):
+		_ = writer.Close()
+		<-done
+		t.Fatal("blocking OS pipe ignored cancellation")
+	}
+	if _, err := reader.Stat(); err != nil {
+		t.Fatalf("canceling input closed the caller's descriptor: %v", err)
 	}
 }

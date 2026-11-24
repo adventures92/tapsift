@@ -1,0 +1,27 @@
+name: Feature request
+description: Describe a developer workflow TapSift should support.
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Developer problem
+      description: What are you trying to do, and what makes the current workflow difficult?
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Proposed behavior
+      description: Describe the expected CLI or TUI interaction and the result that would make the workflow successful.
+    validations:
+      required: true
+  - type: textarea
+    id: platforms
+    attributes:
+      label: Platforms and constraints
+      description: Include relevant host platforms, Android or iOS targets, keyboard or accessibility needs, and any privacy or offline requirements.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Current workaround or alternatives
+      description: Explain how you handle this today. Use synthetic examples without private app data.

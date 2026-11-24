@@ -25,6 +25,7 @@ archives:
       - LICENSE
       - README.md
       - CHANGELOG.md
+      - SECURITY.md
       - docs/*.md
       - src: bin/release-licenses/THIRD_PARTY_NOTICES.txt
         dst: licenses

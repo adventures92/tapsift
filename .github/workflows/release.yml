@@ -84,6 +84,7 @@ jobs:
           goreleaser release --skip=publish --parallelism 2
           test -f "dist/tapsift_${GORELEASER_CURRENT_TAG#v}_checksums.txt"
           go run ./tools/releasecheck verify dist
+          make release-homebrew
           git diff --exit-code HEAD --
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -91,6 +92,7 @@ jobs:
           path: |
             dist/tapsift_*.tar.gz
             dist/tapsift_*_checksums.txt
+            dist/Formula/tapsift.rb
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
@@ -142,10 +144,10 @@ jobs:
             echo "Could not establish that the tag has no existing release or draft." >&2
             exit 1
           fi
-          gh release create "$TAG" assets/*.tar.gz assets/*_checksums.txt \
+          gh release create "$TAG" assets/*.tar.gz assets/*_checksums.txt assets/Formula/tapsift.rb \
             --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease=false \
             --title "TapSift $TAG" --generate-notes
-          expected=$(cd assets && jq -nc '$ARGS.positional | sort' --args tapsift_*.tar.gz tapsift_*_checksums.txt)
+          expected=$(cd assets && jq -nc '$ARGS.positional | sort' --args tapsift_*.tar.gz tapsift_*_checksums.txt tapsift.rb)
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,isDraft,isPrerelease,assets |
             jq -e --arg tag "$TAG" --argjson assets "$expected" '
               .tagName == $tag and .isDraft and (.isPrerelease | not) and
