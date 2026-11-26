@@ -20,9 +20,19 @@ Inspect the four `.tar.gz` archives for `darwin` and `linux` on `amd64` and `arm
 
 ## Draft workflow
 
-[CI](../.github/workflows/ci.yml) tests Go 1.26.x and stable on macOS and Linux. [Prepare release draft](../.github/workflows/release.yml) accepts an existing stable tag such as `v0.1.0` through manual dispatch. The workflow must be available on the repository's default branch; select `develop` as the dispatch ref. It checks the tag belongs to the selected develop history, runs CI, builds once, and passes those exact archives to native smoke jobs for all four targets. Only after they pass can it create a regular draft and verify its uploaded asset inventory. Existing releases and drafts are preserved.
+[CI](../.github/workflows/ci.yml) tests Go 1.26.x and stable on macOS and Linux. [Prepare release draft](../.github/workflows/release.yml) accepts an existing stable tag such as `v0.1.0` through manual dispatch. The workflow must be available on the repository's default branch; select `develop` as the dispatch ref. It checks the tag belongs to the selected develop history, runs CI, builds once, and passes those exact archives to native smoke jobs for all four targets. Only after they pass can it create a regular draft and verify its uploaded asset inventory. It then downloads all six draft assets into a fresh directory and compares their SHA-256 digests with the tested build's four archives, checksum manifest and Homebrew formula. A missing, extra or changed asset fails verification. Existing releases and drafts are preserved.
 
-The workflow is configured for `adventures92/tapsift`, matching the Go module. The public repository and default-branch setup still need confirmation. These workflows have been linted locally; GitHub-hosted execution is **not verified**. Creating or publishing a draft is a separate authorized external action. Nothing publishes automatically.
+The source repository is private under `adventures92/tapsift`, with `develop` as the default branch. [CI run 45378948502](https://github.com/adventures92/tapsift/actions/runs/45378948502) passed for commit `5bb836c`, including the host/Go matrix and snapshot archive job. The tagged draft workflow and its uploaded-asset download comparison have not yet run on GitHub. Creating or publishing a draft is a separate authorized external action. Nothing publishes automatically.
+
+The build and native smoke jobs use the resolved candidate tag. The final download comparison uses the verifier from the exact `develop` dispatch revision, so it can check an older candidate without depending on that candidate's release tooling. Review both revisions before dispatch. The download step passes only its directory path to the comparison step, which receives no `GH_TOKEN`.
+
+To repeat the asset comparison without network access, preserve the verified build's six assets separately and compare them with a fresh release download:
+
+```sh
+go run ./tools/releasecheck compare-assets EXPECTED DOWNLOADED
+```
+
+The expected directory uses the CI artifact layout, with `Formula/tapsift.rb`; release downloads place `tapsift.rb` at the root. The comparison checks file bytes without executing downloaded binaries. It supplements archive/native smoke checks and does not establish browser quarantine, Gatekeeper behavior or device compatibility. A failed verification can leave the newly created draft for inspection; do not publish it until the mismatch is resolved.
 
 ## Release review
 
@@ -30,7 +40,7 @@ The approved public owner is `adventures92`. Enable GitHub private vulnerability
 
 Review the source revision, version and archive inventory first. Record which platforms compiled and which archives passed a smoke test on the named native host. A cross-build does not verify the Linux terminal, the ADB workflow, or Simulator behavior. Keep [platform acceptance](testing.md#platform-acceptance) separate from artifact verification.
 
-Before a publish decision, confirm the public repository and project name, establish a private security-reporting contact, finish native acceptance for the support claims, move the reviewed changelog entries under the exact release version, and review the verification results. Signing, notarization and Homebrew distribution are not configured. The CI definitions require a successful hosted run before they count as release evidence. A reviewed local snapshot is the input for a later release decision. Tagging, pushing and publication require explicit authorization.
+Before a publish decision, confirm the public repository and project name, establish a private security-reporting contact, finish native acceptance for the support claims, move the reviewed changelog entries under the exact release version, and review the verification results. Homebrew, curl/direct, Go and npm/npx are first-release channels. Developer ID signing/notarization is a separate optional distribution choice; it is not a prerequisite for publishing a Homebrew formula or npm package. Validate the actual installation on a clean Mac and record direct browser-download trust separately. The CI definitions require a successful hosted run before they count as release evidence. A reviewed local snapshot is the input for a later release decision. Tagging, pushing and publication require explicit authorization.
 
 ## Homebrew tap
 
@@ -42,4 +52,26 @@ make release-homebrew
 
 This re-verifies the complete archive matrix and creates `dist/Formula/tapsift.rb` exclusively. It refuses local snapshots and an existing formula, uses fixed GitHub release URLs and all four archive SHA-256 values, and does not push anything. Review the generated formula and run its install, `brew test` and uninstall on each claimed native host. Publish it to the tap only after its exact matching GitHub release is public; a draft release's URLs are not a public download channel. Keep the first tap update manual and reviewed. The built-in GoReleaser draft workflow includes the reviewed formula as a release asset for the tap handoff.
 
-The documentation website is prepared as the separate `tapsift-website` workspace project. Its proposed public home is GitHub Pages under `adventures92/tapsift-website`, with a custom domain optional later. Verify installation links before changing the site from preparation status to an available release. npm, Homebrew/core, apt/RPM and Windows packaging are later distribution decisions, not first-release requirements.
+## Curl/direct and Go handoff
+
+The stable source tag includes `scripts/install.sh`; its version-pinned raw GitHub URL is the curl entry point in the [installation guide](installation.md). The script downloads only the matching archive and checksum manifest from the corresponding GitHub release. Keep the source tag and six attached GitHub assets consistent; do not redirect installers to mutable development builds. `make distribution-check` runs installer fixtures without network or device access on macOS/Linux CI. Actual release URL/download behavior remains a separate postpublication check.
+
+The public source tag also enables `go install github.com/adventures92/tapsift/cmd/tapsift@v0.1.0`. Check the installed version using a fresh `GOBIN`; a build from the checkout does not verify public module/proxy availability. This channel builds from source rather than downloading the precompiled executable.
+
+## npm packages
+
+Node.js 24 or later, npm and Python 3.11 or later are needed for maintainer packaging. From the same checkout and verified stable `dist/`, run:
+
+```sh
+make release-npm
+```
+
+This creates five source packages under `bin/npm-release/packages` and five `.tgz` packages plus `packages.json` under `bin/npm-release/tarballs`. Outputs must not already exist; preserve reviewed outputs rather than overwriting them. `NPM_OUTPUT` can select a different new destination. Packaging never publishes. The wrapper is `@adventures92/tapsift`; platform packages are `@adventures92/tapsift-darwin-x64`, `-darwin-arm64`, `-linux-x64` and `-linux-arm64`. All use the same exact version and the original verified executable bytes, with dependency/toolchain notices. The wrapper pins the four optional dependencies and has no lifecycle scripts.
+
+The manual draft workflow builds these packages once and retains them as the separate `npm-packages` CI artifact for 14 days; the GitHub release still has its six verified assets. Download and preserve the authenticated artifact and its `packages.json` during review. The four native smoke jobs verify the local package hashes, offline local/global installation, `npm exec`, demo output and global uninstall on their own CPU. Offline smoke explicitly supplies the local native package; it does not verify registry auto-selection or an actual registry install. No npm publishing token is used by this workflow.
+
+After explicit approval, publish the four exact reviewed native tarballs first, then the reviewed wrapper tarball. Authenticate to the maintainer's confirmed `@adventures92` npm account outside the repository; do not put tokens in files or chat. Use `npm publish PATH_TO_REVIEWED_TARBALL --access public` for each package. Check each published package's version and `dist.integrity` against `packages.json`, then test a wrapper-only install and `npx` on clean macOS/Linux hosts. Do not rebuild between review and publishing, overwrite an existing version or advertise npm availability before readback succeeds. Trusted publishing can be configured separately; this workflow does not configure registry permissions or publish automatically.
+
+## Website handoff
+
+The documentation website is prepared as the separate `tapsift-website` workspace project. Its proposed public home is GitHub Pages under `adventures92/tapsift-website`, with a custom domain optional later. Verify all four channel links before changing the site from preparation status to an available release. Homebrew/core, apt/RPM and Windows packaging remain later distribution decisions.

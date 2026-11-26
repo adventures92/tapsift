@@ -1,8 +1,9 @@
 GO ?= go
 GORELEASER ?= goreleaser
 PYTHON ?= python3
+NPM_OUTPUT ?= bin/npm-release
 
-.PHONY: build test check demo acceptance qa release-check release-notices release-snapshot release-verify release-homebrew
+.PHONY: build test check demo acceptance qa distribution-check release-check release-notices release-snapshot release-verify release-homebrew release-npm
 
 build:
 	mkdir -p bin
@@ -19,7 +20,11 @@ acceptance: build
 	$(PYTHON) -m unittest discover -s scripts -p 'test_acceptance.py'
 	$(PYTHON) scripts/acceptance.py
 
-qa: check acceptance
+qa: check acceptance distribution-check
+
+distribution-check:
+	sh -n scripts/install.sh
+	$(PYTHON) -m unittest discover -s scripts -p 'test_install.py'
 
 demo:
 	$(GO) run ./cmd/tapsift --demo
@@ -40,3 +45,8 @@ release-verify:
 
 release-homebrew:
 	$(GO) run ./tools/releasecheck homebrew dist
+
+release-npm:
+	$(GO) run ./tools/releasecheck npm dist $(NPM_OUTPUT)/packages
+	$(PYTHON) scripts/npm_release.py pack $(NPM_OUTPUT)/packages $(NPM_OUTPUT)/tarballs
+	$(PYTHON) scripts/npm_release.py smoke $(NPM_OUTPUT)/tarballs

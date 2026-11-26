@@ -1,10 +1,19 @@
 # Install TapSift
 
-The first release, `v0.1.0`, is in preparation. Build from the source checkout today. Archive installation is documented for when the assets are published. Homebrew packaging is planned after published archives can be verified.
+The first release, `v0.1.0`, is in preparation. Build from the source checkout today. Homebrew, direct/curl downloads, Go and npm/npx are the first-release distribution targets. **The release and package-manager commands below are not available until publication.**
 
 ## Planned distribution
 
-The source and primary release downloads will live at `adventures92/tapsift` on GitHub. After the verified release is public, a maintainer-owned `adventures92/homebrew-tap` will provide the macOS and Linux installation command below. **These channels are not published yet.**
+The source and primary release downloads will live at `adventures92/tapsift` on GitHub. The maintainer-owned `adventures92/homebrew-tap` will select the matching release archive. npm packages will use the maintainer's `@adventures92` scope. All binary channels use the same verified macOS/Linux build for each architecture; Go installs build from the public versioned source.
+
+| Channel | Host prerequisites | Update |
+| --- | --- | --- |
+| Homebrew | Homebrew | `brew upgrade adventures92/tap/tapsift` |
+| Direct archive / curl installer | `curl`, `tar`, `sha256sum` or `shasum` for the installer | Choose the new version explicitly; installer requires `--force` to replace a regular file |
+| Go | Go 1.26 or later | Run `go install` with the new version |
+| npm / npx | Node.js 24 or later and npm, with optional dependencies enabled | Choose the new package version explicitly |
+
+## Homebrew
 
 ```sh
 # Available only after the release and tap are published.
@@ -13,7 +22,50 @@ brew upgrade adventures92/tap/tapsift
 brew uninstall tapsift
 ```
 
-The tap formula selects the matching versioned binary archive and pins its SHA-256. ADB and FFmpeg remain separate workflow prerequisites; offline inspection does not require them. Developers with Go can use `go install github.com/adventures92/tapsift/cmd/tapsift@v0.1.0` once that public tag exists.
+The tap formula pins the archive's SHA-256. ADB and FFmpeg remain separate workflow prerequisites; offline inspection does not require them.
+
+## Curl installer
+
+After publication, download the installer from the exact release tag into a fresh directory before running it. It installs only the executable into `~/.local/bin` by default and never runs `sudo` or edits your shell configuration.
+
+```sh
+installer_dir=$(mktemp -d) &&
+curl --fail --location --proto '=https' --proto-redir '=https' \
+  https://raw.githubusercontent.com/adventures92/tapsift/v0.1.0/scripts/install.sh \
+  --output "$installer_dir/install.sh" &&
+sh "$installer_dir/install.sh" --version v0.1.0 &&
+rm -rf "$installer_dir"
+```
+
+Add `~/.local/bin` to `PATH` if needed. Supply `--bin-dir /your/bin` to choose another destination. Re-running with `--force` replaces an existing regular file; symlinks and directories are refused. For uninstall, remove only the executable at the printed destination. The installer downloads from fixed HTTPS GitHub release URLs, verifies the selected archive against that version's checksum manifest and stages the executable before installing it. Checksums do not replace publisher signing. No Apple Developer membership is needed to publish this installer or a Homebrew formula.
+
+## Go
+
+Once the public tag exists:
+
+```sh
+go install github.com/adventures92/tapsift/cmd/tapsift@v0.1.0
+tapsift version --json
+```
+
+Go installs into `GOBIN`, or `$(go env GOPATH)/bin` by default; ensure that directory is on `PATH`. The binary reads its version from Go's module build metadata. Commit/build-date fields can be unknown because this channel builds from a module download rather than the release archive. Go's module cache/proxy needs network access on the first install. Remove the installed executable to uninstall.
+
+## npm and npx
+
+Once the public npm packages exist:
+
+```sh
+# Persistent install, pinned to a release.
+npm install --global @adventures92/tapsift@0.1.0
+tapsift version --json
+npm uninstall --global @adventures92/tapsift
+
+# Run through npm without a persistent global install.
+npx --yes @adventures92/tapsift@0.1.0 version --json
+npx --yes @adventures92/tapsift@0.1.0 --demo
+```
+
+The wrapper declares four optional native packages and npm selects the host OS/CPU. Packages contain the original release executable and its notices; there are no install scripts or runtime downloads. The launcher replaces itself with the native process to preserve terminal input and signals. If optional dependencies were omitted, reinstall with `npm install --global --include=optional @adventures92/tapsift@0.1.0`. Windows and other CPU targets fail with an explicit unsupported-platform message. npm/npx can access the registry on first use and retain packages in npm's cache.
 
 ## Build from source
 

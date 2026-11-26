@@ -63,6 +63,9 @@ jobs:
           ref: ${{ needs.resolve.outputs.revision }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.x'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26.x'
@@ -85,6 +88,7 @@ jobs:
           test -f "dist/tapsift_${GORELEASER_CURRENT_TAG#v}_checksums.txt"
           go run ./tools/releasecheck verify dist
           make release-homebrew
+          make release-npm
           git diff --exit-code HEAD --
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -95,6 +99,13 @@ jobs:
             dist/Formula/tapsift.rb
           if-no-files-found: error
           retention-days: 3
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-packages
+          path: bin/npm-release/tarballs/*
+          if-no-files-found: error
+          retention-days: 14
           compression-level: 0
 
   smoke:
@@ -110,6 +121,9 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.revision }}
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.x'
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.26.x'
@@ -118,13 +132,26 @@ jobs:
           name: release-assets
           path: dist
       - run: go run ./tools/releasecheck verify dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          path: npm-tarballs
+      - run: python3 scripts/npm_release.py smoke npm-tarballs
 
   draft:
     needs: [resolve, smoke]
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-assets
@@ -152,3 +179,18 @@ jobs:
             jq -e --arg tag "$TAG" --argjson assets "$expected" '
               .tagName == $tag and .isDraft and (.isPrerelease | not) and
               all(.assets[]; .state == "uploaded") and ([.assets[].name] | sort) == $assets' > /dev/null
+      - name: Download the draft assets into a fresh directory
+        id: downloaded
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          downloaded=$(mktemp -d "$RUNNER_TEMP/tapsift-draft-download.XXXXXX")
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$downloaded"
+          echo "directory=$downloaded" >> "$GITHUB_OUTPUT"
+      - name: Verify downloaded draft assets match the tested build
+        env:
+          DOWNLOADED_DIR: ${{ steps.downloaded.outputs.directory }}
+        run: go run ./tools/releasecheck compare-assets assets "$DOWNLOADED_DIR"

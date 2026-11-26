@@ -26,19 +26,32 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 3 {
-		fail(errors.New("usage: releasecheck notices DEST | verify DIST | homebrew DIST"))
+	args := os.Args[1:]
+	if len(args) == 3 && args[0] == "npm" {
+		if err := npmPackages(args[1], args[2]); err != nil {
+			fail(err)
+		}
+		return
+	}
+	if len(args) == 3 && args[0] == "compare-assets" {
+		if err := compareAssets(args[1], args[2]); err != nil {
+			fail(err)
+		}
+		return
+	}
+	if len(args) != 2 || args[0] == "compare-assets" || args[0] == "npm" {
+		fail(errors.New("usage: releasecheck notices DEST | verify DIST | homebrew DIST | compare-assets EXPECTED DOWNLOADED | npm DIST OUTPUT"))
 	}
 	var err error
-	switch os.Args[1] {
+	switch args[0] {
 	case "notices":
-		err = notices(os.Args[2])
+		err = notices(args[1])
 	case "verify":
-		err = verify(os.Args[2])
+		err = verify(args[1])
 	case "homebrew":
-		err = homebrew(os.Args[2])
+		err = homebrew(args[1])
 	default:
-		err = errors.New("expected notices, verify or homebrew")
+		err = errors.New("expected notices, verify, homebrew, compare-assets or npm")
 	}
 	if err != nil {
 		fail(err)
