@@ -163,7 +163,7 @@ class InstallerTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("shasum"), "shasum is unavailable")
     def test_shasum_fallback(self):
-        for command in ("awk", "chmod", "cp", "ln", "mkdir", "mktemp", "rm", "sh", "shasum", "tar", "wc"):
+        for command in ("awk", "chmod", "cp", "gzip", "ln", "mkdir", "mktemp", "rm", "sh", "shasum", "tar", "wc"):
             (self.tools / command).symlink_to(shutil.which(command))
         self.env["PATH"] = str(self.tools)
         self.archive()
