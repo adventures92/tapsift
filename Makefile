@@ -25,6 +25,8 @@ qa: check acceptance distribution-check
 distribution-check:
 	sh -n scripts/install.sh
 	$(PYTHON) -m unittest discover -s scripts -p 'test_install.py'
+	$(PYTHON) -m unittest discover -s scripts -p 'test_*release*.py'
+	$(PYTHON) -m unittest discover -s scripts -p 'test_verify_distribution.py'
 
 demo:
 	$(GO) run ./cmd/tapsift --demo

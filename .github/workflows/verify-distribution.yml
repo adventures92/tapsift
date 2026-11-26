@@ -1,0 +1,241 @@
+name: Verify public distribution
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published stable tag, e.g. v0.1.0 (run from develop)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  resolve:
+    name: Confirm the public release and tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      revision: ${{ steps.release.outputs.revision }}
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Validate dispatch inputs
+        run: |
+          if [[ "$GITHUB_REPOSITORY" != adventures92/tapsift || "$GITHUB_REF" != refs/heads/develop ]]; then
+            echo "Run this workflow from develop in adventures92/tapsift." >&2
+            exit 1
+          fi
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Supply a stable vMAJOR.MINOR.PATCH tag." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the exact published tag
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          if ! gh api "$repo" | jq -e '.visibility == "public" and .private == false' > /dev/null; then
+            echo "Public installation checks require a public adventures92/tapsift repository." >&2
+            exit 1
+          fi
+          if ! gh api "$repo/releases/tags/$TAG" | jq -e --arg tag "$TAG" \
+              '.tag_name == $tag and .draft == false and .prerelease == false and (.published_at // "") != ""' > /dev/null; then
+            echo "Expected $TAG to be a published stable GitHub release." >&2
+            exit 1
+          fi
+          tag_ref="refs/tags/$TAG"
+          tag_object=$(git rev-parse --verify "$tag_ref")
+          revision=$(git rev-parse --verify "$tag_ref^{commit}")
+          if ! git merge-base --is-ancestor "$revision" "$GITHUB_SHA"; then
+            echo "The release tag must refer to a commit on develop." >&2
+            exit 1
+          fi
+          if [[ "$(gh api "$repo/git/ref/tags/$TAG" --jq .object.sha)" != "$tag_object" ]]; then
+            echo "The remote tag does not match the fetched tag object." >&2
+            exit 1
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "Verifying TapSift $TAG at $revision."
+
+  verify:
+    name: Public installs / ${{ matrix.runner }}
+    needs: resolve
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            goos: linux
+            goarch: amd64
+          - runner: ubuntu-24.04-arm
+            goos: linux
+            goarch: arm64
+          - runner: macos-15
+            goos: darwin
+            goarch: arm64
+          - runner: macos-15-intel
+            goos: darwin
+            goarch: amd64
+    env:
+      TAG: ${{ inputs.tag }}
+      REVISION: ${{ needs.resolve.outputs.revision }}
+      TARGET_GOOS: ${{ matrix.goos }}
+      TARGET_GOARCH: ${{ matrix.goarch }}
+    steps:
+      - name: Check out verification scripts from develop
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check out the exact release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.revision }}
+          path: release-source
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.x'
+          package-manager-cache: false
+      - name: Prepare empty installation directories
+        id: prepare
+        run: |
+          set -euo pipefail
+          test "$(git -C release-source rev-parse HEAD)" = "$REVISION"
+          if command -v tapsift > /dev/null; then
+            echo "Expected a runner without tapsift on PATH." >&2
+            exit 1
+          fi
+          scratch=$(mktemp -d "$RUNNER_TEMP/tapsift-distribution.XXXXXXXX")
+          {
+            echo "VERIFY_DIR=$scratch"
+            echo "NPM_CONFIG_USERCONFIG=$scratch/user.npmrc"
+            echo "NPM_CONFIG_GLOBALCONFIG=$scratch/global.npmrc"
+            echo 'NPM_CONFIG_REGISTRY=https://registry.npmjs.org/'
+            echo 'NPM_CONFIG_FETCH_RETRIES=1'
+            echo 'NPM_CONFIG_FETCH_TIMEOUT=30000'
+            echo 'NPM_CONFIG_AUDIT=false'
+            echo 'NPM_CONFIG_FUND=false'
+            echo 'NPM_CONFIG_UPDATE_NOTIFIER=false'
+          } >> "$GITHUB_ENV"
+      - name: Install from public GitHub release assets with curl
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          installer="$VERIFY_DIR/curl/install.sh"
+          mkdir -p "$VERIFY_DIR/curl"
+          curl -q --fail --silent --show-error --location --max-redirs 5 \
+            --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 45 \
+            --max-filesize 1048576 --output "$installer" \
+            "https://raw.githubusercontent.com/adventures92/tapsift/refs/tags/$TAG/scripts/install.sh"
+          if ! cmp -s "$installer" release-source/scripts/install.sh; then
+            echo "The public installer differs from the script at $REVISION." >&2
+            exit 1
+          fi
+          sh "$installer" --version "$TAG" --bin-dir "$VERIFY_DIR/curl/bin"
+          python3 -B scripts/verify_distribution.py --channel curl --tag "$TAG" --revision "$REVISION" \
+            --goos "$TARGET_GOOS" --goarch "$TARGET_GOARCH" -- "$VERIFY_DIR/curl/bin/tapsift"
+      - name: Install from the public Go module proxy
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          GOENV: 'off'
+          GOTOOLCHAIN: local
+          GOWORK: 'off'
+          GOPROXY: https://proxy.golang.org
+          GOSUMDB: sum.golang.org
+          GOPRIVATE: ''
+          GONOPROXY: none
+          GONOSUMDB: none
+        run: |
+          set -euo pipefail
+          export GOBIN="$VERIFY_DIR/go/bin" GOPATH="$VERIFY_DIR/go/path" \
+                 GOMODCACHE="$VERIFY_DIR/go/mod" GOCACHE="$VERIFY_DIR/go/cache"
+          (cd "$VERIFY_DIR" && go install "github.com/adventures92/tapsift/cmd/tapsift@$TAG")
+          python3 -B scripts/verify_distribution.py --channel go --tag "$TAG" --revision "$REVISION" \
+            --goos "$TARGET_GOOS" --goarch "$TARGET_GOARCH" -- "$GOBIN/tapsift"
+      - name: Globally install the wrapper from the public npm registry
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          unset NODE_AUTH_TOKEN NPM_TOKEN
+          export NPM_CONFIG_CACHE="$VERIFY_DIR/npm-global-cache"
+          prefix=$VERIFY_DIR/npm-global
+          package="@adventures92/tapsift@${TAG#v}"
+          npm install --global --prefix "$prefix" --include=optional --ignore-scripts "$package"
+          python3 -B scripts/verify_distribution.py --channel npm-global --tag "$TAG" --revision "$REVISION" \
+            --goos "$TARGET_GOOS" --goarch "$TARGET_GOARCH" -- "$prefix/bin/tapsift"
+          npm uninstall --global --prefix "$prefix" --ignore-scripts @adventures92/tapsift
+          test ! -e "$prefix/bin/tapsift" && test ! -L "$prefix/bin/tapsift"
+      - name: Run the public npm wrapper with npm exec
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          unset NODE_AUTH_TOKEN NPM_TOKEN
+          export NPM_CONFIG_CACHE="$VERIFY_DIR/npm-exec-cache"
+          package="@adventures92/tapsift@${TAG#v}"
+          python3 -B scripts/verify_distribution.py --channel npm-exec --tag "$TAG" --revision "$REVISION" \
+            --goos "$TARGET_GOOS" --goarch "$TARGET_GOARCH" -- \
+            npm exec --yes --include=optional --ignore-scripts --package "$package" -- tapsift
+      - name: Install, test, and uninstall from the public Homebrew tap
+        id: homebrew
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          HOMEBREW_NO_ANALYTICS: '1'
+        run: |
+          set -euo pipefail
+          if brew_bin=$(command -v brew); then
+            :
+          elif [[ "$TARGET_GOOS" == linux && -x /home/linuxbrew/.linuxbrew/bin/brew ]]; then
+            brew_bin=/home/linuxbrew/.linuxbrew/bin/brew
+          elif [[ "$TARGET_GOOS" == linux ]]; then
+            echo 'status=not verified' >> "$GITHUB_OUTPUT"
+            printf 'Homebrew on %s/%s: **not verified**. The hosted runner does not provide Homebrew.\n' \
+              "$TARGET_GOOS" "$TARGET_GOARCH" >> "$GITHUB_STEP_SUMMARY"
+            printf '{"channel":"homebrew","status":"not verified","goos":"%s","goarch":"%s","reason":"Homebrew unavailable on runner"}\n' \
+              "$TARGET_GOOS" "$TARGET_GOARCH"
+            exit 0
+          else
+            echo "Expected Homebrew on the macOS runner." >&2
+            exit 1
+          fi
+          formula=adventures92/tap/tapsift
+          installed=$("$brew_bin" list --formula --versions)
+          if grep -Eq '(^|/)tapsift([[:space:]]|$)' <<< "$installed"; then
+            echo "Expected no existing TapSift Homebrew installation." >&2
+            exit 1
+          fi
+          if ! "$brew_bin" install "$formula"; then
+            echo "Could not install $formula. The public tap must provide TapSift $TAG." >&2
+            exit 1
+          fi
+          trap '"$brew_bin" uninstall "$formula"' EXIT
+          "$brew_bin" test "$formula"
+          binary="$("$brew_bin" --prefix "$formula")/bin/tapsift"
+          python3 -B scripts/verify_distribution.py --channel homebrew --tag "$TAG" --revision "$REVISION" \
+            --goos "$TARGET_GOOS" --goarch "$TARGET_GOARCH" -- "$binary"
+          "$brew_bin" uninstall "$formula"
+          trap - EXIT
+          test ! -e "$binary"
+          test ! -L "$binary"
+          echo 'status=passed' >> "$GITHUB_OUTPUT"
+          printf 'Homebrew on %s/%s: installed, tested, and uninstalled.\n' \
+            "$TARGET_GOOS" "$TARGET_GOARCH" >> "$GITHUB_STEP_SUMMARY"

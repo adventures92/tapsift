@@ -1,0 +1,263 @@
+name: Publish reviewed release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Reviewed stable tag, e.g. v0.1.0 (run from develop)
+        required: true
+        type: string
+      prepare_run_id:
+        description: Successful Prepare release draft run for this exact candidate commit
+        required: true
+        type: string
+      confirmation:
+        description: Repeat the exact tag to confirm public publication
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: publish-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      revision: ${{ steps.candidate.outputs.revision }}
+      tag_object: ${{ steps.candidate.outputs.tag_object }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate candidate, preparation and existing approval environment
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          PREPARE_RUN_ID: ${{ inputs.prepare_run_id }}
+          CONFIRMATION: ${{ inputs.confirmation }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = adventures92/tapsift
+          test "$GITHUB_REF" = refs/heads/develop
+          test "$TAG" = "$CONFIRMATION"
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          revision=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$revision" "$GITHUB_SHA"
+          python3 scripts/release_handoff.py preflight --tag "$TAG" --revision "$revision" --run-id "$PREPARE_RUN_ID"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "tag_object=$(git rev-parse --verify "refs/tags/$TAG")" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.revision }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.x'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: reviewed-assets
+          run-id: ${{ inputs.prepare_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          path: reviewed-npm
+          run-id: ${{ inputs.prepare_run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify the reviewed archives, formula and exact npm payloads
+        env:
+          TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f "reviewed-assets/tapsift_${TAG#v}_checksums.txt"
+          go run ./tools/releasecheck verify reviewed-assets
+          go run ./tools/releasecheck npm reviewed-assets expected-npm
+          python3 scripts/npm_release.py verify expected-npm reviewed-npm
+          python3 scripts/npm_release.py smoke reviewed-npm
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-npm-source-${{ github.run_id }}
+          path: expected-npm/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  github-release:
+    needs: [preflight, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.x'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          run-id: ${{ inputs.prepare_run_id }}
+          github-token: ${{ github.token }}
+          path: reviewed-assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          run-id: ${{ inputs.prepare_run_id }}
+          github-token: ${{ github.token }}
+          path: reviewed-npm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-npm-source-${{ github.run_id }}
+          path: expected-npm
+      - name: Restore the known executable modes lost by artifact transport
+        run: chmod 755 expected-npm/tapsift/bin/tapsift.cjs expected-npm/tapsift-{darwin,linux}-{x64,arm64}/bin/tapsift
+      - name: Check npm identity before making the release public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$NODE_AUTH_TOKEN" || { echo 'Configure NPM_TOKEN in the release environment for first publication.' >&2; exit 1; }
+          test "$(npm whoami --registry=https://registry.npmjs.org)" = adventures92
+      - name: Check tap write authorization before making the release public
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo 'Configure HOMEBREW_TAP_TOKEN in the release environment.' >&2; exit 1; }
+          gh api repos/adventures92/homebrew-tap |
+            jq -e '.full_name == "adventures92/homebrew-tap" and .permissions.push' > /dev/null
+      - name: Check existing public npm versions before publishing GitHub
+        run: python3 scripts/npm_release.py registry-check expected-npm reviewed-npm
+      - name: Recheck tag, approval configuration and exact server asset digests, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TAG_OBJECT: ${{ needs.preflight.outputs.tag_object }}
+          REVISION: ${{ needs.preflight.outputs.revision }}
+          PREPARE_RUN_ID: ${{ inputs.prepare_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/release_handoff.py preflight --tag "$TAG" --revision "$REVISION" --run-id "$PREPARE_RUN_ID"
+          python3 scripts/release_handoff.py assets-check --tag "$TAG" --tag-object "$TAG_OBJECT" --expected reviewed-assets
+          if [[ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          fi
+          python3 scripts/release_handoff.py assets-check --tag "$TAG" --tag-object "$TAG_OBJECT" --expected reviewed-assets --published
+
+  npm-release:
+    needs: [preflight, github-release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.x'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          run-id: ${{ inputs.prepare_run_id }}
+          github-token: ${{ github.token }}
+          path: reviewed-assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: npm-packages
+          run-id: ${{ inputs.prepare_run_id }}
+          github-token: ${{ github.token }}
+          path: reviewed-npm
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-npm-source-${{ github.run_id }}
+          path: expected-npm
+      - name: Restore the known executable modes lost by artifact transport
+        run: chmod 755 expected-npm/tapsift/bin/tapsift.cjs expected-npm/tapsift-{darwin,linux}-{x64,arm64}/bin/tapsift
+      - name: Confirm the public GitHub files still match the reviewed build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TAG_OBJECT: ${{ needs.preflight.outputs.tag_object }}
+        run: python3 scripts/release_handoff.py assets-check --tag "$TAG" --tag-object "$TAG_OBJECT" --expected reviewed-assets --published
+      - name: Publish exact native npm packages, then the wrapper, with anonymous registry readback
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: python3 scripts/npm_release.py publish expected-npm reviewed-npm --confirm-tag "$TAG"
+
+  homebrew-pr:
+    needs: [preflight, npm-release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          run-id: ${{ inputs.prepare_run_id }}
+          github-token: ${{ github.token }}
+          path: reviewed-assets
+      - name: Confirm public GitHub release assets before preparing the tap
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TAG_OBJECT: ${{ needs.preflight.outputs.tag_object }}
+        run: python3 scripts/release_handoff.py assets-check --tag "$TAG" --tag-object "$TAG_OBJECT" --expected reviewed-assets --published
+      - name: Create or read back the exact reviewed formula pull request
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          REVISION: ${{ needs.preflight.outputs.revision }}
+        run: python3 scripts/release_handoff.py tap-pr --tag "$TAG" --revision "$REVISION" --formula reviewed-assets/Formula/tapsift.rb
+      - name: Record the remaining installation gate
+        run: |
+          echo 'GitHub/npm steps passed. Homebrew is not live until its reviewed tap PR is merged.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'After tap merge, run Verify distribution and complete native acceptance before promotion.' >> "$GITHUB_STEP_SUMMARY"
