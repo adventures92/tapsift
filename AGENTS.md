@@ -1,6 +1,6 @@
 # TapSift
 
-Go CLI/TUI for mobile observability. Read README.md and docs/architecture.md before changing package boundaries. macOS/Linux first; Apache-2.0. Device lifecycle controls, Android/iOS Simulator capture and opt-in saved history are implemented; real Simulator capture is not verified. MCP, cursors and mobile SDKs are planned.
+Go CLI/TUI for mobile observability. Read README.md and docs/architecture.md before changing package boundaries. macOS/Linux first; Apache-2.0. Device lifecycle controls, Android/iOS Simulator capture and opt-in saved history are implemented; broader native platform acceptance remains open. MCP, cursors and mobile SDKs are planned.
 
 ## Implementation
 

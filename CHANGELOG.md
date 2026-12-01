@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0
+
 - Capture Android Logcat for a selected app UID, filter live records, and save matching logs or opt in to bounded local session history.
 - Open up to four independent terminal sessions. Replay saved sessions and query finite snapshots with structured, byte-bounded output.
 - Use experimental iOS Simulator unified log capture and opt-in, view-only Android screen mirroring.

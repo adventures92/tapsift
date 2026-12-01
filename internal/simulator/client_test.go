@@ -124,6 +124,32 @@ func TestAppsRejectAmbiguousExecutablePaths(t *testing.T) {
 	}
 }
 
+func TestDevelopmentBundleIDDoesNotBlockSimulatorAppInventory(t *testing.T) {
+	const entries = `{
+"com.example.app":{"CFBundleExecutable":"App","Path":"/Apps/App.app"},
+"com.example.dev_app":{"CFBundleIdentifier":"com.example.dev_app","CFBundleExecutable":"Dev","Path":"/Apps/Dev.app"}}
+`
+	client := fakeXcrun(t, "test \"$2\" = listapps\ncat <<'APPS'\n"+entries+"APPS\n")
+	apps, err := client.Apps(t.Context(), fixtureUDID)
+	if err != nil || len(apps) != 2 {
+		t.Fatalf("development bundle blocked app inventory: count=%d, err=%v", len(apps), err)
+	}
+	for id, want := range map[string]string{
+		"com.example.app":     "/Apps/App.app/App",
+		"com.example.dev_app": "/Apps/Dev.app/Dev",
+	} {
+		app, err := client.ResolveApp(t.Context(), fixtureUDID, id)
+		if err != nil || app.ProcessPath != want || !app.boundTo(fixtureUDID) {
+			t.Fatalf("app %q lost its exact executable binding: %+v, %v", id, app, err)
+		}
+	}
+	for _, id := range []string{"com.example.bad;id", "com.example.bad/id", "com.example.bad id", "com.example.bad\n", "com.example.bad\\id"} {
+		if _, err := client.ResolveApp(t.Context(), fixtureUDID, id); err == nil {
+			t.Fatalf("unsafe bundle ID accepted: %q", id)
+		}
+	}
+}
+
 func TestOpenStepAppInventoryThroughInstalledPlutil(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("Apple plutil is required for this fixture")

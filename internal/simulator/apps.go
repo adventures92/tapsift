@@ -17,7 +17,8 @@ import (
 
 const maxAppList = 4 * 1024 * 1024
 
-var bundlePattern = regexp.MustCompile(`^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*$`)
+// Simulator inventories can include local development bundles with underscores.
+var bundlePattern = regexp.MustCompile(`^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$`)
 
 type App struct {
 	BundleID    string `json:"bundle_id"`
