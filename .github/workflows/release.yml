@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing stable version tag, e.g. v0.1.0 (run from develop)
+        description: Existing stable tag at the selected develop commit, e.g. v0.1.0
         required: true
         type: string
 
@@ -33,19 +33,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REPOSITORY" != adventures92/tapsift ]]; then
-            echo "This release workflow targets adventures92/tapsift." >&2
-            exit 1
-          fi
-          if [[ "$GITHUB_REF" != refs/heads/develop || ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "Select develop and supply an existing stable vMAJOR.MINOR.PATCH tag." >&2
-            exit 1
-          fi
-          tag_ref="refs/tags/$TAG"
-          revision=$(git rev-parse --verify "$tag_ref^{commit}")
-          git merge-base --is-ancestor "$revision" "$GITHUB_SHA"
-          echo "revision=$revision" >> "$GITHUB_OUTPUT"
-          echo "tag_object=$(git show-ref --verify --hash "$tag_ref")" >> "$GITHUB_OUTPUT"
+          python3 scripts/release_handoff.py candidate --tag "$TAG" \
+            --dispatch-sha "$GITHUB_SHA" --repository "$GITHUB_REPOSITORY" \
+            --ref "$GITHUB_REF" >> "$GITHUB_OUTPUT"
 
   test:
     needs: resolve

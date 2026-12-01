@@ -51,6 +51,39 @@ def validate(tag, revision):
         raise ValueError("expected a stable vMAJOR.MINOR.PATCH tag and full commit SHA")
 
 
+def candidate(tag, dispatch_sha, repository, ref):
+    validate(tag, dispatch_sha)
+    if repository != SOURCE or ref != "refs/heads/develop":
+        raise ValueError("prepare releases from develop in adventures92/tapsift")
+
+    def git(*args):
+        result = subprocess.run(["git", *args], capture_output=True, text=True, timeout=10)
+        if result.returncode:
+            raise ValueError("could not resolve the checked-out commit or selected release tag")
+        return result.stdout.strip()
+
+    if git("rev-parse", "--verify", "HEAD") != dispatch_sha:
+        raise ValueError("checked-out source differs from the dispatch commit")
+    tag_ref = f"refs/tags/{tag}"
+    revision = git("rev-parse", "--verify", f"{tag_ref}^{{commit}}")
+    if revision != dispatch_sha:
+        raise ValueError("release tag must match the exact develop dispatch commit before preparation")
+    tag_object = git("show-ref", "--verify", "--hash", tag_ref)
+    if not SHA.fullmatch(tag_object):
+        raise ValueError("unexpected release tag object")
+    return {"revision": revision, "tag_object": tag_object}
+
+
+def approval():
+    environment = api(f"repos/{SOURCE}/environments/release")
+    if not any(rule.get("type") == "required_reviewers" and rule.get("reviewers")
+               for rule in environment.get("protection_rules", [])):
+        raise ValueError("configure the release environment with required reviewers before publication")
+    if environment.get("can_admins_bypass") is not False:
+        raise ValueError("disable administrator bypass in the release environment")
+    return {"environment": "release", "required_reviewers": "configured", "administrator_bypass": False}
+
+
 def preflight(tag, revision, run_id):
     validate(tag, revision)
     if not re.fullmatch(r"[1-9][0-9]{0,19}", run_id):
@@ -65,10 +98,7 @@ def preflight(tag, revision, run_id):
             or run.get("conclusion") != "success"
             or run.get("repository", {}).get("full_name") != SOURCE):
         raise ValueError("preparation must be a successful release.yml dispatch on the exact candidate commit")
-    environment = api(f"repos/{SOURCE}/environments/release")
-    if not any(rule.get("type") == "required_reviewers" and rule.get("reviewers")
-               for rule in environment.get("protection_rules", [])):
-        raise ValueError("configure the release environment with required reviewers before publication")
+    approval()
     pages = api(f"repos/{SOURCE}/actions/runs/{run_id}/artifacts?per_page=100", paginate=True)
     artifacts = [item for page in pages for item in page.get("artifacts", [])]
     for name in ("release-assets", "npm-packages"):
@@ -86,6 +116,24 @@ def contents(branch):
         raise ValueError("unexpected Homebrew formula contents response")
     result["bytes"] = base64.b64decode(result["content"])
     return result
+
+
+def tap_access():
+    repo = api(f"repos/{TAP}")
+    if repo.get("full_name") != TAP or repo.get("permissions", {}).get("push") is not True:
+        raise ValueError("credential must identify an account with write access to the expected tap")
+    branch = repo.get("default_branch")
+    if not isinstance(branch, str) or not branch:
+        raise ValueError("tap default branch is missing")
+    head = api(f"repos/{TAP}/git/ref/heads/{quote(branch, safe='')}")
+    if not SHA.fullmatch(head.get("object", {}).get("sha", "")):
+        raise ValueError("tap default branch commit is unavailable")
+    pulls = api(f"repos/{TAP}/pulls?state=open&per_page=1")
+    if not isinstance(pulls, list):
+        raise ValueError("tap pull request metadata is unavailable")
+    return {"repository": TAP, "authenticated_account_write_access": True,
+            "contents_read": "verified", "pull_requests_read": "verified",
+            "token_write_permissions": "not verified; no write was attempted"}
 
 
 def assets_check(tag, expected, tag_object, published=False):
@@ -188,6 +236,13 @@ def tap_pr(tag, revision, formula):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("approval-check")
+    commands.add_parser("tap-access")
+    resolve = commands.add_parser("candidate")
+    resolve.add_argument("--tag", required=True)
+    resolve.add_argument("--dispatch-sha", required=True)
+    resolve.add_argument("--repository", required=True)
+    resolve.add_argument("--ref", required=True)
     for name in ("preflight", "tap-pr"):
         command = commands.add_parser(name)
         command.add_argument("--tag", required=True)
@@ -201,7 +256,14 @@ def main():
     assets.add_argument("--published", action="store_true")
     args = parser.parse_args()
     try:
-        if args.command == "preflight":
+        if args.command == "approval-check":
+            print(json.dumps(approval()))
+        elif args.command == "tap-access":
+            print(json.dumps(tap_access()))
+        elif args.command == "candidate":
+            for name, value in candidate(args.tag, args.dispatch_sha, args.repository, args.ref).items():
+                print(f"{name}={value}")
+        elif args.command == "preflight":
             preflight(args.tag, args.revision, args.run_id)
         elif args.command == "tap-pr":
             tap_pr(args.tag, args.revision, args.formula)

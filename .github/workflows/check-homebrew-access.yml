@@ -1,0 +1,36 @@
+name: Check Homebrew access
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    if: github.repository == 'adventures92/tapsift' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Confirm the approval rule and disabled administrator bypass still exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release_handoff.py approval-check
+      - name: Check authenticated tap reads without publishing
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo 'HOMEBREW_TAP_TOKEN is missing from release.' >&2; exit 1; }
+          python3 scripts/release_handoff.py tap-access
+      - name: Record the verification boundary
+        shell: bash
+        run: |
+          echo 'Tap authentication, metadata and read access passed.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'No branch, commit, formula, PR or release was created. Token write permissions remain unverified.' >> "$GITHUB_STEP_SUMMARY"
