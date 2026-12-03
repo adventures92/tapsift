@@ -202,8 +202,13 @@ func (m *model) startVideo() tea.Cmd {
 		} else {
 			err = client.VerifyAppDevice(ctx, serial, avd)
 			if err == nil {
+				initial, stillErr := initialVideoPreview(ctx, client, serial, quality)
 				started := time.Now()
-				err = client.VideoWithQuality(ctx, serial, decoder, quality, emit)
+				if stillErr == nil {
+					err = client.VideoWithPreview(ctx, serial, decoder, quality, initial, emit)
+				} else {
+					err = client.VideoWithQuality(ctx, serial, decoder, quality, emit)
+				}
 				stream.elapsed = time.Since(started)
 			}
 		}
@@ -211,6 +216,27 @@ func (m *model) startVideo() tea.Cmd {
 		close(stream.frames)
 	}()
 	return readVideo(stream, epoch)
+}
+
+func initialVideoPreview(ctx context.Context, client adb.Client, serial, quality string) (adb.VideoFrame, error) {
+	screen, _, err := client.ScreenshotWithInfo(ctx, serial)
+	if err != nil {
+		return adb.VideoFrame{}, err
+	}
+	width, height := 720, 1280
+	if screen.Bounds().Dx() > screen.Bounds().Dy() {
+		width, height = height, width
+	}
+	if quality == "economy" {
+		width, height = 480, 854
+	}
+	frame := mirror.NewFrame(screen, width, height)
+	var encoded bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.BestSpeed}
+	if err := encoder.Encode(&encoded, frame); err != nil {
+		return adb.VideoFrame{}, err
+	}
+	return adb.VideoFrame{PNG: encoded.Bytes(), Width: frame.Bounds().Dx(), Height: frame.Bounds().Dy(), Still: true}, nil
 }
 
 func (m *model) finishVideo() error {

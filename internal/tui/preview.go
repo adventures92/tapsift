@@ -333,6 +333,8 @@ func (m *model) previewPanel(pane terminalRect) []string {
 		label := " Live"
 		if m.preview.busy {
 			label = " Starting"
+		} else if m.pixels.frame.Still {
+			label = " Still"
 		}
 		first = accent.Render(col(label, left.width))
 	}
@@ -361,6 +363,9 @@ func (m *model) previewPanel(pane terminalRect) []string {
 	}
 	if m.pixels.video != nil && !m.preview.busy {
 		status = "Video · 12 fps target"
+		if m.pixels.frame.Still {
+			status = "Still image · waiting for video"
+		}
 	}
 	lines = append(lines, muted.Render(cell(" "+status, width)))
 	mode := ", settings · m close"

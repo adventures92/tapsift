@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show a labeled initial still while Android video warms up, avoiding false mirror startup failures on static displays without polling screenshots.
+
 ## 0.1.0
 
 - Capture Android Logcat for a selected app UID, filter live records, and save matching logs or opt in to bounded local session history.

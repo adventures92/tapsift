@@ -84,6 +84,9 @@ func (m *model) mirrorStatusLines(width int) []string {
 	}
 	if m.pixels.video != nil {
 		state = "Streaming"
+		if m.pixels.frame.Still {
+			state = "Still image; waiting for video"
+		}
 	}
 	if m.pixels.probing {
 		state = "Checking terminal support"

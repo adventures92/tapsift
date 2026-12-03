@@ -163,3 +163,28 @@ func TestNewerFrameSuppressesOldQueuedPixels(t *testing.T) {
 		t.Fatal("latest frame was not scheduled")
 	}
 }
+
+func TestPixelStartupStillIsNotLabeledLive(t *testing.T) {
+	m := pixelModel(t)
+	startDemoPixels(t, m)
+	frame := m.pixels.frame
+	frame.Still = true
+	m.applyVideo(videoLoaded{epoch: m.pixels.epoch, video: m.pixels.video, frame: frame})
+	for _, width := range []int{20, 60} {
+		content := strings.Join(m.previewPanel(terminalRect{width: width, height: 20}), "\n")
+		if !strings.Contains(content, "Still") || strings.Contains(content, "12 fps target") {
+			t.Fatal("initial still was presented as live video")
+		}
+		if width == 60 && !strings.Contains(content, "waiting for video") {
+			t.Fatal("initial still omitted waiting status")
+		}
+	}
+	if !strings.Contains(strings.Join(m.mirrorStatusLines(120), "\n"), "Still image") {
+		t.Fatal("status omitted initial still state")
+	}
+	frame.Still = false
+	m.applyVideo(videoLoaded{epoch: m.pixels.epoch, video: m.pixels.video, frame: frame})
+	if !strings.Contains(strings.Join(m.previewPanel(terminalRect{width: 60, height: 20}), "\n"), "12 fps target") {
+		t.Fatal("decoded frame did not transition to video")
+	}
+}

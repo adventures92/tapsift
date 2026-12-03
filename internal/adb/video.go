@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -30,6 +31,7 @@ const (
 type VideoFrame struct {
 	PNG           []byte
 	Width, Height int
+	Still         bool
 }
 
 // Video streams a pinned Android display for up to three minutes. FFmpeg
@@ -41,6 +43,16 @@ func (c Client) Video(ctx context.Context, serial, ffmpegPath string, emit func(
 
 // VideoWithQuality chooses bounded PNG detail without enlarging the source.
 func (c Client) VideoWithQuality(ctx context.Context, serial, ffmpegPath, quality string, emit func(VideoFrame) error) error {
+	return c.video(ctx, serial, ffmpegPath, quality, nil, emit)
+}
+
+// VideoWithPreview displays a bounded still while a static H.264 source waits
+// for another frame. The startup deadline still requires encoded source data.
+func (c Client) VideoWithPreview(ctx context.Context, serial, ffmpegPath, quality string, initial VideoFrame, emit func(VideoFrame) error) error {
+	return c.video(ctx, serial, ffmpegPath, quality, &initial, emit)
+}
+
+func (c Client) video(ctx context.Context, serial, ffmpegPath, quality string, initial *VideoFrame, emit func(VideoFrame) error) error {
 	bitrate := "8000000"
 	filter := "fps=12,scale=w='min(iw,if(gte(iw,ih),1280,720))':h='min(ih,if(gte(iw,ih),720,1280))':force_original_aspect_ratio=decrease:flags=bicubic"
 	if quality == "economy" {
@@ -65,10 +77,29 @@ func (c Client) VideoWithQuality(ctx context.Context, serial, ffmpegPath, qualit
 	if err != nil {
 		return errors.New("FFmpeg executable is unavailable; install FFmpeg or provide its executable path")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if initial != nil {
+		frame, err := readVideoFrame(bytes.NewReader(initial.PNG))
+		if err != nil || len(frame.PNG) != len(initial.PNG) {
+			return errors.New("initial video preview must be one bounded PNG frame")
+		}
+		frame.Still = true
+		if err := emit(frame); err != nil {
+			return err
+		}
+	}
 	boundedCtx, stopDeadline := context.WithTimeout(ctx, videoLimit+5*time.Second)
 	defer stopDeadline()
 	streamCtx, cancel := context.WithCancelCause(boundedCtx)
 	defer cancel(nil)
+	startupFailure := "no video frame received from Android and FFmpeg within 10 seconds"
+	if initial != nil {
+		startupFailure = "no encoded video data received from Android within 10 seconds"
+	}
+	startup := time.AfterFunc(videoStartupLimit, func() { cancel(errors.New(startupFailure)) })
+	defer startup.Stop()
 
 	fromDevice, toDecoder, err := os.Pipe()
 	if err != nil {
@@ -80,6 +111,9 @@ func (c Client) VideoWithQuality(ctx context.Context, serial, ffmpegPath, qualit
 		"--bit-rate", bitrate, "--time-limit", "180", "-")
 	var sourceDiagnostics diagnostics
 	source.Stdout, source.Stderr = toDecoder, &sourceDiagnostics
+	if initial != nil {
+		source.Stdout = &videoProgressWriter{Writer: toDecoder, started: func() { startup.Stop() }}
+	}
 	decoder := exec.CommandContext(streamCtx, ffmpeg,
 		"-hide_banner", "-loglevel", "error", "-nostats", "-nostdin",
 		"-threads", "1", "-max_pixels", "8388608", "-probesize", "32768", "-analyzeduration", "1",
@@ -109,16 +143,18 @@ func (c Client) VideoWithQuality(ctx context.Context, serial, ffmpegPath, qualit
 		}
 		return commandError("start Android video capture", err, "", false)
 	}
-	_ = toDecoder.Close()
+	if initial == nil {
+		_ = toDecoder.Close()
+	}
 	var sourceErr error
 	sourceDone := make(chan error, 1)
-	go func() { sourceDone <- source.Wait() }()
+	go func() {
+		err := source.Wait()
+		_ = toDecoder.Close()
+		sourceDone <- err
+	}()
 	closeOutput := context.AfterFunc(streamCtx, func() { _ = output.Close() })
 	defer closeOutput()
-	startup := time.AfterFunc(videoStartupLimit, func() {
-		cancel(errors.New("no video frame received from Android and FFmpeg within 10 seconds"))
-	})
-	defer startup.Stop()
 
 	reader := bufio.NewReaderSize(output, 32*1024)
 	seenFrame := false
@@ -171,6 +207,20 @@ func (c Client) VideoWithQuality(ctx context.Context, serial, ffmpegPath, qualit
 		return errors.New("Android video ended without a frame; check that the selected display supports H.264 recording")
 	}
 	return nil
+}
+
+type videoProgressWriter struct {
+	io.Writer
+	once    sync.Once
+	started func()
+}
+
+func (w *videoProgressWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if n > 0 {
+		w.once.Do(w.started)
+	}
+	return n, err
 }
 
 // readVideoFrame respects PNG chunk boundaries even when a payload contains
