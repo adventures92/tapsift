@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Show a labeled initial still while Android video warms up, avoiding false mirror startup failures on static displays without polling screenshots.
+- Renew Android mirroring when a device exceeds its recording limit, draining the decoder before starting the next bounded segment.
 
 ## 0.1.0
 

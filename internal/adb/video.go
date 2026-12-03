@@ -43,16 +43,16 @@ func (c Client) Video(ctx context.Context, serial, ffmpegPath string, emit func(
 
 // VideoWithQuality chooses bounded PNG detail without enlarging the source.
 func (c Client) VideoWithQuality(ctx context.Context, serial, ffmpegPath, quality string, emit func(VideoFrame) error) error {
-	return c.video(ctx, serial, ffmpegPath, quality, nil, emit)
+	return c.video(ctx, serial, ffmpegPath, quality, nil, videoLimit, emit)
 }
 
 // VideoWithPreview displays a bounded still while a static H.264 source waits
 // for another frame. The startup deadline still requires encoded source data.
 func (c Client) VideoWithPreview(ctx context.Context, serial, ffmpegPath, quality string, initial VideoFrame, emit func(VideoFrame) error) error {
-	return c.video(ctx, serial, ffmpegPath, quality, &initial, emit)
+	return c.video(ctx, serial, ffmpegPath, quality, &initial, videoLimit, emit)
 }
 
-func (c Client) video(ctx context.Context, serial, ffmpegPath, quality string, initial *VideoFrame, emit func(VideoFrame) error) error {
+func (c Client) video(ctx context.Context, serial, ffmpegPath, quality string, initial *VideoFrame, segmentLimit time.Duration, emit func(VideoFrame) error) error {
 	bitrate := "8000000"
 	filter := "fps=12,scale=w='min(iw,if(gte(iw,ih),1280,720))':h='min(ih,if(gte(iw,ih),720,1280))':force_original_aspect_ratio=decrease:flags=bicubic"
 	if quality == "economy" {
@@ -90,10 +90,13 @@ func (c Client) video(ctx context.Context, serial, ffmpegPath, quality string, i
 			return err
 		}
 	}
-	boundedCtx, stopDeadline := context.WithTimeout(ctx, videoLimit+5*time.Second)
+	boundedCtx, stopDeadline := context.WithTimeout(ctx, segmentLimit+5*time.Second)
 	defer stopDeadline()
 	streamCtx, cancel := context.WithCancelCause(boundedCtx)
 	defer cancel(nil)
+	segmentComplete := errors.New("Android video segment reached its duration limit")
+	sourceCtx, stopSource := context.WithTimeoutCause(streamCtx, segmentLimit, segmentComplete)
+	defer stopSource()
 	startupFailure := "no video frame received from Android and FFmpeg within 10 seconds"
 	if initial != nil {
 		startupFailure = "no encoded video data received from Android within 10 seconds"
@@ -107,7 +110,7 @@ func (c Client) video(ctx context.Context, serial, ffmpegPath, quality string, i
 	}
 	defer fromDevice.Close()
 	defer toDecoder.Close()
-	source := c.command(streamCtx, "-s", serial, "exec-out", "screenrecord", "--output-format=h264",
+	source := c.command(sourceCtx, "-s", serial, "exec-out", "screenrecord", "--output-format=h264",
 		"--bit-rate", bitrate, "--time-limit", "180", "-")
 	var sourceDiagnostics diagnostics
 	source.Stdout, source.Stderr = toDecoder, &sourceDiagnostics
@@ -150,6 +153,7 @@ func (c Client) video(ctx context.Context, serial, ffmpegPath, quality string, i
 	sourceDone := make(chan error, 1)
 	go func() {
 		err := source.Wait()
+		stopSource()
 		_ = toDecoder.Close()
 		sourceDone <- err
 	}()
@@ -200,7 +204,7 @@ func (c Client) video(ctx context.Context, serial, ffmpegPath, quality string, i
 	if cause := context.Cause(streamCtx); cause != nil {
 		return cause
 	}
-	if sourceErr != nil {
+	if sourceErr != nil && !errors.Is(context.Cause(sourceCtx), segmentComplete) {
 		return commandError("Android video capture", sourceErr, "", false)
 	}
 	if !seenFrame {
