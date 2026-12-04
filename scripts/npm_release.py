@@ -24,6 +24,8 @@ REGISTRY = "https://registry.npmjs.org"
 JSON_LIMIT = 1 << 20
 FILE_LIMIT = 64 << 20
 TAR_LIMIT = 2 * FILE_LIMIT + 3 * JSON_LIMIT + (64 << 10)
+REGISTRY_VISIBILITY_TIMEOUT = 300
+REGISTRY_POLL_INTERVAL = 5
 PUBLISH_AUTH = ("NODE_AUTH_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
                 "ACTIONS_ID_TOKEN_REQUEST_URL")
 PRIVATE_ENV = {key.lower() for key in PUBLISH_AUTH} | {
@@ -284,11 +286,11 @@ def smoke(directory):
     print(f"Passed offline local/npm exec/global install and uninstall on {target}")
 
 
-def registry_npm(command, args, scratch, env):
+def registry_npm(command, args, scratch, env, *, timeout=180):
     return subprocess.run(
         ["npm", command, *args, "--registry", REGISTRY, "--json"],
         cwd=scratch, env=env, stdin=subprocess.DEVNULL,
-        text=True, capture_output=True, timeout=180,
+        text=True, capture_output=True, timeout=timeout,
     )
 
 
@@ -332,9 +334,10 @@ def package_spec(record):
     return f"{record['name']}@{record['version']}"
 
 
-def registry_integrity(record, scratch, env):
+def registry_integrity(record, scratch, env, *, timeout=180):
     spec = package_spec(record)
-    result = registry_npm("view", [spec, "dist.integrity", "--prefer-online"], scratch, env)
+    result = registry_npm("view", [spec, "dist.integrity", "--prefer-online"], scratch, env,
+                          timeout=timeout)
     try:
         output = json.loads(result.stdout)
     except ValueError:
@@ -349,6 +352,25 @@ def registry_integrity(record, scratch, env):
     if output != record["integrity"]:
         raise ValueError(f"npm registry integrity mismatch for {spec}")
     return output
+
+
+def wait_for_registry(records, scratch, env):
+    pending = {package_spec(record): record for record in records}
+    deadline = time.monotonic() + REGISTRY_VISIBILITY_TIMEOUT
+    while pending:
+        for spec, record in list(pending.items()):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("npm public registry verification is still pending for "
+                                   + ", ".join(pending)
+                                   + "; publication may have completed, confirm visibility before retrying")
+            if registry_integrity(record, scratch, env, timeout=min(20, remaining)) is not None:
+                del pending[spec]
+                print(f"Verified public npm integrity for {spec}", flush=True)
+        if pending:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(REGISTRY_POLL_INTERVAL, remaining))
 
 
 def registry_check(source, directory):
@@ -381,25 +403,21 @@ def publish(source, directory, confirm_tag):
         public_env = npm_environment(public_config, online=True)
         publisher_env = npm_environment(publisher_config, online=True, auth=True)
         ordered = [records["@adventures92/" + name] for name in (*PACKAGES[1:], PACKAGES[0])]
-        already_published = [registry_integrity(record, scratch, public_env) is not None for record in ordered]
-        for record, exists in zip(ordered, already_published, strict=True):
-            spec = package_spec(record)
-            if exists:
-                print(f"Verified existing npm package {spec}")
-                continue
-            archive = snapshots / record["filename"]
-            args = [str(archive), "--ignore-scripts", "--access", "public", "--provenance"]
-            result = registry_npm("publish", args, scratch, publisher_env)
-            if result.returncode:
-                raise RuntimeError(f"npm publish failed for {spec} ({registry_failure(result)})")
-            for attempt in range(6):
-                if registry_integrity(record, scratch, public_env) is not None:
-                    print(f"Published and verified {spec}")
-                    break
-                if attempt != 5:
-                    time.sleep(2)
-            else:
-                raise RuntimeError(f"npm registry readback did not find {spec}")
+        already_published = {package_spec(record) for record in ordered
+                             if registry_integrity(record, scratch, public_env) is not None}
+        for batch in (ordered[:-1], ordered[-1:]):
+            for record in batch:
+                spec = package_spec(record)
+                if spec in already_published:
+                    print(f"Verified existing npm package {spec}")
+                    continue
+                archive = snapshots / record["filename"]
+                args = [str(archive), "--ignore-scripts", "--access", "public", "--provenance"]
+                result = registry_npm("publish", args, scratch, publisher_env)
+                if result.returncode:
+                    raise RuntimeError(f"npm publish failed for {spec} ({registry_failure(result)})")
+                print(f"npm publish completed for {spec}; awaiting public integrity", flush=True)
+            wait_for_registry(batch, scratch, public_env)
 
 
 def main():

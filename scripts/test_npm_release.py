@@ -218,6 +218,7 @@ class NpmReleaseTests(unittest.TestCase):
         first = "@adventures92/" + ordered[0] + "@1.2.3"
         registry = {first: expected[first]}
         delayed = set()
+        observed = set()
         calls = []
         published = []
 
@@ -237,6 +238,7 @@ class NpmReleaseTests(unittest.TestCase):
                 if spec in delayed:
                     delayed.remove(spec)
                 elif spec in registry:
+                    observed.add(spec)
                     return subprocess.CompletedProcess(args, 0, json.dumps(registry[spec]), "")
                 return subprocess.CompletedProcess(args, 1, '{"error":{"code":"E404"}}', "")
 
@@ -250,6 +252,9 @@ class NpmReleaseTests(unittest.TestCase):
             self.assertEqual(file.read_bytes(), original[file.name])
             record = by_filename[file.name]
             spec = npm_release.package_spec(record)
+            if record["name"] == "@adventures92/tapsift":
+                self.assertTrue({"@adventures92/" + name + "@1.2.3"
+                                 for name in npm_release.PACKAGES[1:]} <= observed)
             published.append(spec)
             registry[spec] = record["integrity"]
             delayed.add(spec)
@@ -262,7 +267,7 @@ class NpmReleaseTests(unittest.TestCase):
             npm_release.publish(self.source, self.artifacts, "v1.2.3")
             self.assertEqual(calls[:5], ["view"] * 5)
             self.assertEqual(published, ["@adventures92/" + name + "@1.2.3" for name in ordered[1:]])
-            self.assertEqual(sleep.call_count, 4)
+            self.assertEqual(sleep.call_count, 2)
             npm_release.publish(self.source, self.artifacts, "v1.2.3")
             self.assertEqual(len(published), 4)
             self.assertEqual(registry, expected)
@@ -314,20 +319,75 @@ class NpmReleaseTests(unittest.TestCase):
         self.assertEqual(writes, [private["filename"]])
 
     def test_publish_readback_is_bounded(self):
+        clock = [0.0]
+        writes = []
+
+        def advance(seconds):
+            clock[0] += seconds
+
         def npm(args, **_):
             if args[1] == "view":
                 return subprocess.CompletedProcess(args, 1, '{"error":{"code":"E404"}}', "")
+            writes.append(Path(args[2]).name)
             return subprocess.CompletedProcess(args, 0, "", "")
 
         environment = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch"}
         with (mock.patch.dict(npm_release.os.environ, environment, clear=True),
               mock.patch.object(npm_release.subprocess, "run", side_effect=npm) as run,
-              mock.patch.object(npm_release.time, "sleep") as sleep):
-            with self.assertRaisesRegex(RuntimeError, "registry readback did not find"):
+              mock.patch.object(npm_release, "REGISTRY_VISIBILITY_TIMEOUT", 10),
+              mock.patch.object(npm_release.time, "monotonic", side_effect=lambda: clock[0]),
+              mock.patch.object(npm_release.time, "sleep", side_effect=advance) as sleep,
+              contextlib.redirect_stdout(io.StringIO())):
+            with self.assertRaisesRegex(RuntimeError, "verification is still pending"):
                 npm_release.publish(self.source, self.artifacts, "v1.2.3")
-            # Five preflight lookups, one write, and six readback attempts.
-            self.assertEqual(run.call_count, 12)
-            self.assertEqual(sleep.call_count, 5)
+            self.assertEqual(writes, [self.records[name]["filename"] for name in npm_release.PACKAGES[1:]])
+            # Five preflight lookups, four native writes, and two public checks per native package.
+            self.assertEqual(run.call_count, 17)
+            self.assertEqual(sleep.call_count, 2)
+            self.assertEqual(clock[0], 10)
+
+    def test_public_readback_caps_requests_at_remaining_deadline(self):
+        clock = [0.0]
+        record = self.records["tapsift"]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with (mock.patch.object(npm_release, "REGISTRY_VISIBILITY_TIMEOUT", 2),
+              mock.patch.object(npm_release.time, "monotonic", side_effect=lambda: clock[0]),
+              mock.patch.object(npm_release.time, "sleep", side_effect=advance),
+              mock.patch.object(npm_release, "registry_integrity", return_value=None) as lookup):
+            with self.assertRaisesRegex(RuntimeError, "confirm visibility before retrying"):
+                npm_release.wait_for_registry([record], self.root, {})
+            lookup.assert_called_once_with(record, self.root, {}, timeout=2)
+
+    def test_public_readback_accepts_visibility_after_the_old_ten_second_window(self):
+        clock = [0.0]
+        record = self.records["tapsift"]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        def lookup(*_, **__):
+            return record["integrity"] if clock[0] >= 20 else None
+
+        with (mock.patch.object(npm_release.time, "monotonic", side_effect=lambda: clock[0]),
+              mock.patch.object(npm_release.time, "sleep", side_effect=advance),
+              mock.patch.object(npm_release, "registry_integrity", side_effect=lookup) as readback,
+              contextlib.redirect_stdout(io.StringIO())):
+            npm_release.wait_for_registry([record], self.root, {})
+            self.assertEqual(clock[0], 20)
+            self.assertEqual(readback.call_count, 5)
+
+    def test_public_readback_does_not_retry_mismatches_or_lookup_failures(self):
+        for error in (ValueError("registry integrity mismatch"), RuntimeError("registry lookup failed")):
+            with (self.subTest(error=str(error)),
+                  mock.patch.object(npm_release, "registry_integrity", side_effect=error) as lookup,
+                  mock.patch.object(npm_release.time, "sleep") as sleep):
+                with self.assertRaises(type(error)):
+                    npm_release.wait_for_registry([self.records["tapsift"]], self.root, {})
+                lookup.assert_called_once()
+                sleep.assert_not_called()
 
     def test_publish_failure_does_not_include_subprocess_output(self):
         def npm(args, **_):

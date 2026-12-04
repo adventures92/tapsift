@@ -97,6 +97,8 @@ Publication spans independent services and is not atomic. A failure after GitHub
 
 The npm publication helper runs from the explicitly reviewed dispatch revision, so release-tool fixes can resume an older prepared release. Archive verification and regeneration of expected npm payloads still run from the tagged source. Publication uses the retained preparation tarballs and checks every payload byte and public integrity; it does not rebuild packages. Review and approve the new workflow/helper revision before dispatching it. npm failures expose only known error codes and fixed diagnostic categories, never raw registry output or credentials.
 
+npm can acknowledge a publication before anonymous registry metadata becomes available. The helper submits native packages first, then waits up to five minutes for their exact public integrities before submitting the wrapper. Wrapper verification has its own five-minute deadline. Each read is capped at the remaining deadline; integrity conflicts and other lookup errors fail immediately. A successful command followed by a visibility timeout remains pending, not verified. Confirm public integrity before retrying; never replace or rebuild an accepted version.
+
 Environment protection must also be checked in GitHub settings: disable **Allow administrators to bypass configured protection rules** when human review is required. The helper checks that a required-reviewer rule exists and administrator bypass is disabled at preflight; this does not establish that a review actually occurred. Record the observed approvals for each gated job.
 
 ## Verify public installation channels
