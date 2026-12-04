@@ -342,6 +342,43 @@ class NpmReleaseTests(unittest.TestCase):
                 npm_release.publish(self.source, self.artifacts, "v1.2.3")
             self.assertNotIn("synthetic secret", str(error.exception))
 
+    def test_registry_failure_reports_codes_and_categories_without_raw_output(self):
+        secret = "synthetic-secret-\x1b[31m"
+        cases = (
+            (json.dumps({"error": {"code": "E403", "summary": "Two-factor authentication required " + secret,
+                                    "detail": "Insufficient scope permission " + secret}}),
+             "npm notice Publishing with provenance\n" + secret,
+             "exit 1; npm E403; error categories: 2FA policy, package permissions"),
+            ("", "npm error code EUSAGE\nnpm error provenance failure " + secret,
+             "exit 1; npm EUSAGE; error categories: provenance"),
+            (json.dumps({"error": {"code": "E401", "summary": "Token has expired " + secret}}),
+             "", "exit 1; npm E401; error categories: token expiry"),
+            (json.dumps({"error": {"code": "E403", "summary": "Verify your email " + secret}}),
+             "", "exit 1; npm E403; error categories: email verification"),
+            (json.dumps({"error": {"code": secret, "summary": secret}}), secret, "exit 1"),
+            ("[1, 2, 3]", "npm error code UNSAFE_SECRET\n" + secret, "exit 1"),
+        )
+        for stdout, stderr, expected in cases:
+            with self.subTest(expected=expected):
+                result = subprocess.CompletedProcess([], 1, stdout, stderr)
+                self.assertEqual(npm_release.registry_failure(result), expected)
+                self.assertNotIn(secret, npm_release.registry_failure(result))
+
+    def test_publish_failure_exposes_safe_registry_diagnostic(self):
+        def npm(args, **_):
+            if args[1] == "view":
+                return subprocess.CompletedProcess(args, 1, '{"error":{"code":"E404"}}', "")
+            return subprocess.CompletedProcess(args, 1, json.dumps({"error": {
+                "code": "E403", "summary": "Two-factor authentication required; synthetic-secret",
+            }}), "synthetic-secret")
+
+        environment = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch"}
+        with (mock.patch.dict(npm_release.os.environ, environment, clear=True),
+              mock.patch.object(npm_release.subprocess, "run", side_effect=npm)):
+            with self.assertRaisesRegex(RuntimeError, "npm E403; error categories: 2FA policy") as error:
+                npm_release.publish(self.source, self.artifacts, "v1.2.3")
+            self.assertNotIn("synthetic-secret", str(error.exception))
+
     def test_non_ci_publication_is_disabled_and_offline_environment_omits_auth(self):
         environment = {"NODE_AUTH_TOKEN": "synthetic-token",
                        "ACTIONS_ID_TOKEN_REQUEST_URL": "synthetic-url",

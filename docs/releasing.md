@@ -95,6 +95,8 @@ The read-only verification job rechecks prepared archives and exact npm payloads
 
 Publication spans independent services and is not atomic. A failure after GitHub publication can leave a public release with npm or Homebrew pending. Inspect the failed job and resume with the same tag, preparation run and exact bytes; do not rebuild or replace published assets to make a retry pass. Expired artifacts or a conflicting version require a new reviewed release decision. Homebrew is not available until the formula PR is reviewed and merged separately. Public source/tag availability enables Go installation; the matching public assets and tagged installer enable curl/direct installation.
 
+The npm publication helper runs from the explicitly reviewed dispatch revision, so release-tool fixes can resume an older prepared release. Archive verification and regeneration of expected npm payloads still run from the tagged source. Publication uses the retained preparation tarballs and checks every payload byte and public integrity; it does not rebuild packages. Review and approve the new workflow/helper revision before dispatching it. npm failures expose only known error codes and fixed diagnostic categories, never raw registry output or credentials.
+
 Environment protection must also be checked in GitHub settings: disable **Allow administrators to bypass configured protection rules** when human review is required. The helper checks that a required-reviewer rule exists and administrator bypass is disabled at preflight; this does not establish that a review actually occurred. Record the observed approvals for each gated job.
 
 ## Verify public installation channels

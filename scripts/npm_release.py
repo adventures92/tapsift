@@ -30,6 +30,13 @@ PRIVATE_ENV = {key.lower() for key in PUBLISH_AUTH} | {
     "npm_token", "npm_id_token", "sigstore_id_token", "gh_token", "github_token",
     "actions_runtime_token", "node_options",
 }
+NPM_ERROR_CODES = {
+    "E400", "E401", "E403", "E404", "E409", "E429", "E500", "E502", "E503", "E504",
+    "EACCES", "EAUTH", "EBADPLATFORM", "ECONNREFUSED", "ECONNRESET", "EAI_AGAIN",
+    "EINTEGRITY", "EINVALIDNPMTOKEN", "EJSONPARSE", "ENEEDAUTH", "ENOPROVENANCE",
+    "ENOSPC", "ENOTFOUND", "EOTP", "EPERM", "EPRIVATE", "EPROVENANCE", "ETIMEDOUT",
+    "EUSAGE", "EVALIDATION",
+}
 
 
 def npm_environment(scratch, *, online=False, auth=False):
@@ -285,6 +292,42 @@ def registry_npm(command, args, scratch, env):
     )
 
 
+def registry_failure(result):
+    codes = set()
+    descriptions = []
+    for output in (result.stdout, result.stderr):
+        if not isinstance(output, str):
+            continue
+        output = output[:JSON_LIMIT]
+        try:
+            error = json.loads(output).get("error")
+        except (ValueError, AttributeError):
+            error = None
+        if isinstance(error, dict):
+            code = error.get("code")
+            if isinstance(code, str) and code in NPM_ERROR_CODES:
+                codes.add(code)
+            descriptions.extend(value for key in ("summary", "detail")
+                                if isinstance(value := error.get(key), str))
+        codes.update(code for code in re.findall(r"(?m)^npm (?:ERR!|error) code ([A-Z0-9_]+)\s*$", output)
+                     if code in NPM_ERROR_CODES)
+        descriptions.extend(re.findall(r"(?m)^npm (?:ERR!|error) (.*)$", output))
+    details = "\n".join(descriptions).lower()
+    categories = [label for label, terms in (
+        ("2FA policy", ("two-factor", "two factor", "2fa", "one-time password")),
+        ("package permissions", ("permission", "not authorized", "access denied", "insufficient scope")),
+        ("email verification", ("verify your email", "email verification", "unverified email")),
+        ("provenance", ("provenance", "sigstore", "fulcio", "rekor")),
+        ("token expiry", ("token expired", "token has expired", "expired token", "revoked token")),
+    ) if any(term in details for term in terms)]
+    diagnostic = [f"exit {result.returncode}"]
+    if codes:
+        diagnostic.append("npm " + ", ".join(sorted(codes)))
+    if categories:
+        diagnostic.append("error categories: " + ", ".join(categories))
+    return "; ".join(diagnostic)
+
+
 def package_spec(record):
     return f"{record['name']}@{record['version']}"
 
@@ -300,7 +343,7 @@ def registry_integrity(record, scratch, env):
         if isinstance(output, dict) and isinstance(output.get("error"), dict):
             if output["error"].get("code") == "E404":
                 return None
-        raise RuntimeError(f"npm registry lookup failed for {spec} (exit {result.returncode})")
+        raise RuntimeError(f"npm registry lookup failed for {spec} ({registry_failure(result)})")
     if not isinstance(output, str) or not output:
         raise RuntimeError(f"npm registry returned no integrity for {spec}")
     if output != record["integrity"]:
@@ -348,7 +391,7 @@ def publish(source, directory, confirm_tag):
             args = [str(archive), "--ignore-scripts", "--access", "public", "--provenance"]
             result = registry_npm("publish", args, scratch, publisher_env)
             if result.returncode:
-                raise RuntimeError(f"npm publish failed for {spec} (exit {result.returncode})")
+                raise RuntimeError(f"npm publish failed for {spec} ({registry_failure(result)})")
             for attempt in range(6):
                 if registry_integrity(record, scratch, public_env) is not None:
                     print(f"Published and verified {spec}")
